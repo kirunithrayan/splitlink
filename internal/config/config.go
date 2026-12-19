@@ -1,5 +1,5 @@
-// Package config stores user settings in a readable JSON file. Phase 1
-// holds network nicknames; later phases add rules and profiles.
+// Package config stores user settings in a readable JSON file: network
+// nicknames and proxy ports so far; later phases add rules and profiles.
 package config
 
 import (
@@ -20,6 +20,41 @@ type Network struct {
 	// reading the file recognise the GUID.
 	LastAlias       string `json:"lastAlias,omitempty"`
 	LastDescription string `json:"lastDescription,omitempty"`
+	// ProxyPort is the 127.0.0.1 port of this network's SOCKS5 proxy. It is
+	// assigned once and kept, so redirect configs stay valid.
+	ProxyPort uint16 `json:"proxyPort,omitempty"`
+}
+
+// FirstProxyPort is where automatic proxy port assignment starts.
+const FirstProxyPort = 10801
+
+// ProxyPort returns the network's proxy port, assigning the lowest unused
+// port from FirstProxyPort when it has none. free reports whether a port
+// can be listened on now (nil means do not check). The caller saves the
+// config if changed is true.
+func (c *Config) ProxyPort(guid, alias, desc string, free func(uint16) bool) (port uint16, changed bool) {
+	guid = strings.ToUpper(guid)
+	n := c.Networks[guid]
+	if n != nil && n.ProxyPort != 0 {
+		return n.ProxyPort, false
+	}
+	used := map[uint16]bool{}
+	for _, o := range c.Networks {
+		used[o.ProxyPort] = true
+	}
+	p := uint16(FirstProxyPort)
+	for used[p] || (free != nil && !free(p)) {
+		p++
+	}
+	if n == nil {
+		n = &Network{}
+		c.Networks[guid] = n
+	}
+	n.ProxyPort = p
+	if n.LastAlias == "" {
+		n.LastAlias, n.LastDescription = alias, desc
+	}
+	return p, true
 }
 
 // Config is the whole file.

@@ -38,6 +38,8 @@ func main() {
 		os.Exit(cmdNetwork(os.Args[2:]))
 	case "setup":
 		os.Exit(cmdSetup(os.Args[2:]))
+	case "proxy", "proxies":
+		os.Exit(cmdProxy(os.Args[2:]))
 	case "help", "-h", "--help":
 		usage(os.Stdout)
 	default:
@@ -48,7 +50,7 @@ func main() {
 }
 
 func usage(w io.Writer) {
-	fmt.Fprint(w, `SplitLink - per-app network router (Phases 0-1)
+	fmt.Fprint(w, `SplitLink - per-app network router (Phases 0-2)
 
 Usage:
   splitlink diag [flags]              List adapters, metrics and routes (read-only)
@@ -62,6 +64,13 @@ Usage:
   splitlink status                    Show the session and where new connections go
   splitlink setup [--status|--undo]   Let Windows keep several networks connected at once
                                       (records the original policy first). Needs admin.
+  splitlink proxy [<net> ...] [--verbose] [--stats 10s] [--for 1m]
+                                      Run a SOCKS5 proxy on 127.0.0.1 for each network
+                                      (default: every connected network). Apps pointed
+                                      at a proxy use that network. No admin needed.
+  splitlink proxy check [<net> ...] [--download MB] [--udp N]
+                                      Prove each network's proxy sends TCP and UDP out
+                                      through that network (adapter counters, public IP).
 
 <net> is a nickname, adapter name, interface index or GUID.
 
