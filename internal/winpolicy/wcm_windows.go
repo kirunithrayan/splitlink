@@ -1,0 +1,74 @@
+//go:build windows
+
+package winpolicy
+
+import (
+	"errors"
+	"fmt"
+
+	"golang.org/x/sys/windows/registry"
+)
+
+// ReadMinimize reads the policy from HKLM.
+func ReadMinimize() (MinimizeState, error) {
+	var s MinimizeState
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, WCMKey, registry.QUERY_VALUE)
+	if errors.Is(err, registry.ErrNotExist) {
+		return s, nil
+	}
+	if err != nil {
+		return s, err
+	}
+	defer k.Close()
+	s.KeyExists = true
+	v, typ, err := k.GetIntegerValue(WCMValue)
+	if errors.Is(err, registry.ErrNotExist) {
+		return s, nil
+	}
+	if err != nil {
+		return s, fmt.Errorf("read %s: %w", WCMValue, err)
+	}
+	if typ != registry.DWORD {
+		return s, fmt.Errorf("%s has unexpected type %d", WCMValue, typ)
+	}
+	s.ValueExists, s.Value = true, uint32(v)
+	return s, nil
+}
+
+// SetMinimize writes the policy value (needs administrator rights).
+func SetMinimize(v uint32) error {
+	k, _, err := registry.CreateKey(registry.LOCAL_MACHINE, WCMKey, registry.SET_VALUE)
+	if err != nil {
+		return fmt.Errorf("open HKLM\\%s: %w", WCMKey, err)
+	}
+	defer k.Close()
+	return k.SetDWordValue(WCMValue, v)
+}
+
+// RestoreMinimize puts the policy back to a recorded original: the value is
+// rewritten or deleted, and the key is removed if SplitLink created it and
+// it is now empty.
+func RestoreMinimize(o MinimizeState) error {
+	if o.ValueExists {
+		return SetMinimize(o.Value)
+	}
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, WCMKey, registry.SET_VALUE|registry.QUERY_VALUE)
+	if errors.Is(err, registry.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := k.DeleteValue(WCMValue); err != nil && !errors.Is(err, registry.ErrNotExist) {
+		k.Close()
+		return err
+	}
+	info, statErr := k.Stat()
+	k.Close()
+	if !o.KeyExists && statErr == nil && info.ValueCount == 0 && info.SubKeyCount == 0 {
+		if err := registry.DeleteKey(registry.LOCAL_MACHINE, WCMKey); err != nil && !errors.Is(err, registry.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}

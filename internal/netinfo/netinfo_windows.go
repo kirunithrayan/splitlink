@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os/exec"
 	"runtime"
 	"sort"
 	"strings"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -96,6 +98,54 @@ func fillIPInterface(fi *FamilyInfo, family uint16, luid uint64) {
 	fi.AutomaticMetric = row.UseAutomaticMetric != 0
 	fi.InterfaceMetric = row.Metric
 	fi.Connected = row.Connected != 0
+	// row.DisableDefaultRoutes is NOT read: Windows reports it as false even
+	// while "ignore default routes" is on (measured 2026-12-19). Use
+	// OverlayIgnoreDefaultRoutes for the real value.
+}
+
+// IgnoreDefaultRoutes reads every interface's "ignore default routes" flag
+// from Windows' own Get-NetIPInterface (active store). Keys are
+// "ifIndex/IPv4" and "ifIndex/IPv6". It takes about a second (PowerShell
+// start-up), so callers use it when accuracy matters, not in tight loops.
+func IgnoreDefaultRoutes() (map[string]bool, error) {
+	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command",
+		"Get-NetIPInterface -PolicyStore ActiveStore | ForEach-Object { '{0}/{1}/{2}' -f $_.ifIndex,$_.AddressFamily,[int]($_.IgnoreDefaultRoutes -eq 'Enabled') }")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("Get-NetIPInterface: %w", err)
+	}
+	m := map[string]bool{}
+	for _, line := range strings.Split(string(out), "\n") {
+		p := strings.Split(strings.TrimSpace(line), "/")
+		if len(p) != 3 {
+			continue
+		}
+		m[p[0]+"/"+p[1]] = p[2] == "1"
+	}
+	if len(m) == 0 {
+		return nil, fmt.Errorf("Get-NetIPInterface returned nothing")
+	}
+	return m, nil
+}
+
+// OverlayIgnoreDefaultRoutes fills FamilyInfo.DisableDefaultRoutes from
+// IgnoreDefaultRoutes.
+func OverlayIgnoreDefaultRoutes(adapters []Adapter) error {
+	m, err := IgnoreDefaultRoutes()
+	if err != nil {
+		return err
+	}
+	for i := range adapters {
+		a := &adapters[i]
+		a.IPv4.DisableDefaultRoutes = m[fmt.Sprintf("%d/IPv4", a.IfIndex)]
+		idx6 := a.IPv6IfIndex
+		if idx6 == 0 {
+			idx6 = a.IfIndex
+		}
+		a.IPv6.DisableDefaultRoutes = m[fmt.Sprintf("%d/IPv6", idx6)]
+	}
+	return nil
 }
 
 // Routes returns the full IPv4 + IPv6 routing table, annotated with the

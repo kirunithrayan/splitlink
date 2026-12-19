@@ -1,8 +1,6 @@
 // Command splitlink is a per-app network router for Windows.
 //
-// Phase 0 provides only read-only diagnostics:
-//
-//	splitlink diag [--probe] [--routes] [--all] [--json] [--count N] [--interval 200ms]
+// Commands so far: diag (Phase 0), default/restore/status/network (Phase 1).
 package main
 
 import (
@@ -30,6 +28,16 @@ func main() {
 	switch os.Args[1] {
 	case "diag":
 		os.Exit(diag(os.Args[2:]))
+	case "default":
+		os.Exit(cmdDefault(os.Args[2:]))
+	case "restore":
+		os.Exit(cmdRestore(os.Args[2:]))
+	case "status":
+		os.Exit(cmdStatus(os.Args[2:]))
+	case "network", "networks":
+		os.Exit(cmdNetwork(os.Args[2:]))
+	case "setup":
+		os.Exit(cmdSetup(os.Args[2:]))
 	case "help", "-h", "--help":
 		usage(os.Stdout)
 	default:
@@ -40,10 +48,22 @@ func main() {
 }
 
 func usage(w io.Writer) {
-	fmt.Fprint(w, `SplitLink - per-app network router (Phase 0: diagnostics only)
+	fmt.Fprint(w, `SplitLink - per-app network router (Phases 0-1)
 
 Usage:
-  splitlink diag [flags]   List adapters, metrics and routes (read-only)
+  splitlink diag [flags]              List adapters, metrics and routes (read-only)
+  splitlink network [list]            List networks and their nicknames
+  splitlink network name <net> <nick> Give a network a nickname (stored by GUID)
+  splitlink network unname <net>      Remove a nickname
+  splitlink default set <net> [--for 30s] [--keep-other-ipv6]
+                                      Make <net> the default network until Ctrl+C
+                                      (or --for), then restore. Needs admin.
+  splitlink restore                   Restore settings left by a crashed session. Needs admin.
+  splitlink status                    Show the session and where new connections go
+  splitlink setup [--status|--undo]   Let Windows keep several networks connected at once
+                                      (records the original policy first). Needs admin.
+
+<net> is a nickname, adapter name, interface index or GUID.
 
 diag flags:
   --probe          Measure ping, jitter and loss on every internet adapter
@@ -97,6 +117,9 @@ func diag(args []string) int {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		return 1
 	}
+	if err := netinfo.OverlayIgnoreDefaultRoutes(adapters); err != nil {
+		fmt.Fprintln(os.Stderr, "note: could not read 'ignore default routes' flags:", err)
+	}
 
 	shown := adapters
 	if !*all {
@@ -132,6 +155,7 @@ func diag(args []string) int {
 		}
 		return 0
 	}
+	warnLeftoverSession(os.Stdout)
 	printText(os.Stdout, rep, *allRoutes)
 	return 0
 }
@@ -258,6 +282,9 @@ func printFamily(w io.Writer, name string, f netinfo.FamilyInfo, v6 bool) {
 		return
 	}
 	metric := fmt.Sprintf("metric %d (%s)", f.InterfaceMetric, map[bool]string{true: "automatic", false: "manual"}[f.AutomaticMetric])
+	if f.DisableDefaultRoutes {
+		metric += ", default routes ignored"
+	}
 	var addrs []string
 	for _, a := range f.Addresses {
 		tag := a.Origin

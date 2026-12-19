@@ -23,6 +23,10 @@ type FamilyInfo struct {
 	AutomaticMetric bool         `json:"automaticMetric"`
 	InterfaceMetric uint32       `json:"interfaceMetric"`
 	Connected       bool         `json:"connected"`
+	// DisableDefaultRoutes is set when Windows ignores this interface's
+	// default routes for this family (netsh "ignoredefaultroutes"). List
+	// leaves it false; OverlayIgnoreDefaultRoutes fills in the real value.
+	DisableDefaultRoutes bool `json:"disableDefaultRoutes"`
 }
 
 // Adapter describes one network adapter. GUID is the stable identity
