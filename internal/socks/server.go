@@ -19,10 +19,25 @@ import (
 	"splitlink/internal/ifbind"
 )
 
-// Binding says how outbound traffic leaves through one network. It is
-// replaced atomically when the network's addresses change.
+// Mode is how a server sends its traffic out.
+type Mode int
+
+const (
+	// ModeNetwork pins outbound sockets to one network (source address
+	// plus IP_UNICAST_IF). If the network is not Up, requests are refused.
+	ModeNetwork Mode = iota
+	// ModeDefault uses normal Windows routing (the default network) and
+	// the system's DNS.
+	ModeDefault
+	// ModeBlock refuses every request ("not allowed").
+	ModeBlock
+)
+
+// Binding says how outbound traffic leaves. It is replaced atomically when
+// the app is switched or its network's addresses change.
 type Binding struct {
-	Name     string
+	Mode     Mode
+	Name     string // route label for logs: network name, "default" or "blocked"
 	GUID     string
 	Up       bool
 	IfIndex4 uint32
@@ -30,13 +45,33 @@ type Binding struct {
 	Src4     netip.Addr // invalid if the network has no usable IPv4
 	Src6     netip.Addr // invalid if the network has no global IPv6
 	DNS      []netip.Addr
+	// Why explains a refusal (for example "WiFi is not connected; the rule
+	// blocks the app when its network is down").
+	Why string
 }
 
-// Has4 reports whether IPv4 traffic can use this network.
-func (b Binding) Has4() bool { return b.Up && b.Src4.IsValid() }
+// Has4 reports whether IPv4 traffic can be sent.
+func (b Binding) Has4() bool {
+	switch b.Mode {
+	case ModeDefault:
+		return true
+	case ModeBlock:
+		return false
+	}
+	return b.Up && b.Src4.IsValid()
+}
 
-// Has6 reports whether IPv6 traffic can use this network.
-func (b Binding) Has6() bool { return b.Up && b.Src6.IsValid() }
+// Has6 reports whether IPv6 traffic can be sent. In ModeDefault Windows
+// decides (and fails at once if it has no IPv6 route).
+func (b Binding) Has6() bool {
+	switch b.Mode {
+	case ModeDefault:
+		return true
+	case ModeBlock:
+		return false
+	}
+	return b.Up && b.Src6.IsValid()
+}
 
 func (b Binding) has(ip netip.Addr) bool {
 	if ip.Is4() {
@@ -54,8 +89,21 @@ type Stats struct {
 	UDPDropped                     atomic.Int64
 }
 
-// Server is a SOCKS5 server whose outbound traffic uses one network.
+// Session kinds tracked by a server.
+type connKind int
+
+const (
+	kindPending connKind = iota // client connection still in the handshake
+	kindTCP                     // client side of a CONNECT session
+	kindUDP                     // control connection of a UDP association
+	kindAux                     // outbound sockets, UDP relay sockets
+)
+
+// Server is one SOCKS5 listener. SplitLink runs one per managed app; its
+// Binding is the app's current route.
 type Server struct {
+	// Label names the server in logs (the app's name).
+	Label string
 	// Logf receives failures (always) and per-connection lines (Verbose).
 	Logf    func(format string, args ...any)
 	Verbose bool
@@ -63,26 +111,84 @@ type Server struct {
 	Resolve func(ctx context.Context, host string, b *Binding) ([]netip.Addr, error)
 	// DialTimeout bounds each outbound connection attempt (default 10s).
 	DialTimeout time.Duration
+	// HalfOpenIdle ends a TCP session once one side has finished and the
+	// other has sent nothing for this long (default 30s), so a peer that
+	// never closes cannot leave a session stuck.
+	HalfOpenIdle time.Duration
 
 	Stats Stats
 
 	binding atomic.Pointer[Binding]
 	ln      net.Listener
 	mu      sync.Mutex
-	conns   map[io.Closer]struct{}
+	conns   map[io.Closer]connKind
 	closed  bool
 	wg      sync.WaitGroup
 }
 
 // NewServer returns a server for the given binding.
 func NewServer(b Binding) *Server {
-	s := &Server{conns: map[io.Closer]struct{}{}, Logf: func(string, ...any) {}}
+	s := &Server{conns: map[io.Closer]connKind{}, Logf: func(string, ...any) {}}
 	s.binding.Store(&b)
 	return s
 }
 
-// SetBinding replaces the binding; new connections use it immediately.
+// SetBinding replaces the binding without touching existing sessions; new
+// connections use it immediately. Use it for changes that do not move the
+// app (a new DNS server list).
 func (s *Server) SetBinding(b Binding) { s.binding.Store(&b) }
+
+// Switch replaces the binding and then closes every existing session, so
+// the app reconnects through the new route. The listener stays open. It
+// returns how many TCP and UDP sessions were closed.
+//
+// A session that is still being set up when Switch runs is closed too: its
+// client connection is tracked from the moment it is accepted, before the
+// binding is read.
+func (s *Server) Switch(b Binding) (tcp, udp int) {
+	s.binding.Store(&b)
+	return s.CloseSessions()
+}
+
+// CloseSessions closes every session (TCP connections, UDP associations,
+// handshakes in progress) but keeps the listener open.
+func (s *Server) CloseSessions() (tcp, udp int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for c, k := range s.conns {
+		switch k {
+		case kindTCP:
+			tcp++
+		case kindUDP:
+			udp++
+		}
+		c.Close()
+	}
+	return tcp, udp
+}
+
+// Sessions returns how many TCP and UDP sessions are open now.
+func (s *Server) Sessions() (tcp, udp int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, k := range s.conns {
+		switch k {
+		case kindTCP:
+			tcp++
+		case kindUDP:
+			udp++
+		}
+	}
+	return tcp, udp
+}
+
+// tracked is the number of open sockets the server holds (tests use it to
+// look for leaks).
+func (s *Server) tracked() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.conns)
+}
 
 // Binding returns the current binding.
 func (s *Server) Binding() Binding { return *s.binding.Load() }
@@ -127,7 +233,7 @@ func (s *Server) Serve() error {
 			}
 			return err
 		}
-		if !s.track(c) {
+		if !s.track(c, kindPending) {
 			c.Close()
 			return nil
 		}
@@ -157,14 +263,33 @@ func (s *Server) Close() error {
 	return err
 }
 
-func (s *Server) track(c io.Closer) bool {
+func (s *Server) track(c io.Closer, k connKind) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return false
 	}
-	s.conns[c] = struct{}{}
+	s.conns[c] = k
 	return true
+}
+
+// mark sets the kind of a tracked connection; false if it was closed
+// meanwhile (by Switch or Close).
+func (s *Server) mark(c io.Closer, k connKind) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.conns[c]; !ok {
+		return false
+	}
+	s.conns[c] = k
+	return true
+}
+
+func (s *Server) prefix(b *Binding) string {
+	if s.Label == "" {
+		return "[" + b.Name + "]"
+	}
+	return "[" + s.Label + " via " + b.Name + "]"
 }
 
 func (s *Server) untrack(c io.Closer) {
@@ -219,10 +344,14 @@ func (s *Server) connect(c net.Conn, target Addr) {
 	fail := func(rep byte, why string) {
 		s.Stats.TCPFailed.Add(1)
 		WriteReply(c, rep, Addr{})
-		s.Logf("[%s] CONNECT %s failed: %s (%s)", b.Name, target, RepText(rep), why)
+		s.Logf("%s CONNECT %s failed: %s (%s)", s.prefix(b), target, RepText(rep), why)
 	}
-	if !b.Up {
-		fail(RepNetworkUnreachable, "network is not connected")
+	switch {
+	case b.Mode == ModeBlock:
+		fail(RepNotAllowed, orWhy(b.Why, "blocked by its rule"))
+		return
+	case b.Mode == ModeNetwork && !b.Up:
+		fail(RepNetworkUnreachable, orWhy(b.Why, b.Name+" is not connected"))
 		return
 	}
 
@@ -273,10 +402,13 @@ func (s *Server) connect(c net.Conn, target Addr) {
 		return
 	}
 	defer out.Close()
-	if !s.track(out) {
+	if !s.track(out, kindAux) {
 		return
 	}
 	defer s.untrack(out)
+	if !s.mark(c, kindTCP) {
+		return // switched or closed while connecting
+	}
 
 	bound := AddrFrom(out.LocalAddr().(*net.TCPAddr).AddrPort())
 	if err := WriteReply(c, RepSucceeded, bound); err != nil {
@@ -285,9 +417,13 @@ func (s *Server) connect(c net.Conn, target Addr) {
 	c.SetDeadline(time.Time{})
 	s.Stats.TCPActive.Add(1)
 	defer s.Stats.TCPActive.Add(-1)
-	s.vlog("[%s] CONNECT %s via %s ok in %s", b.Name, target, bound.IP, time.Since(start).Round(time.Millisecond))
-	up, down := relay(c, out, &s.Stats.TCPUp, &s.Stats.TCPDown)
-	s.vlog("[%s] CONNECT %s closed: %d bytes up, %d down", b.Name, target, up, down)
+	s.vlog("%s CONNECT %s from %s ok in %s", s.prefix(b), target, bound.IP, time.Since(start).Round(time.Millisecond))
+	idle := s.HalfOpenIdle
+	if idle <= 0 {
+		idle = 30 * time.Second
+	}
+	up, down := relay(c, out, &s.Stats.TCPUp, &s.Stats.TCPDown, idle)
+	s.vlog("%s CONNECT %s closed: %d bytes up, %d down", s.prefix(b), target, up, down)
 }
 
 func (s *Server) dial(ip netip.Addr, port uint16, b *Binding, timeout time.Duration) (net.Conn, error) {
@@ -364,24 +500,34 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 
 // relay copies both ways until both directions finish, passing half-closes
 // through. It returns bytes client->remote and remote->client.
-func relay(client, remote net.Conn, upCtr, downCtr *atomic.Int64) (up, down int64) {
+func relay(client, remote net.Conn, upCtr, downCtr *atomic.Int64, halfOpenIdle time.Duration) (up, down int64) {
 	var wg sync.WaitGroup
+	var oneDone atomic.Bool
 	cp := func(dst, src net.Conn, ctr *atomic.Int64, total *int64) {
 		defer wg.Done()
 		cw := &countingWriter{w: dst, n: ctr}
-		_, err := io.Copy(cw, src)
+		_, err := io.Copy(cw, &idleReader{c: src, half: &oneDone, idle: halfOpenIdle})
 		*total = cw.t
-		if err != nil {
-			// A real error (reset, abort): tear both sides down.
+		if err != nil || oneDone.Swap(true) {
+			// A real error (reset, abort, idle after half-close), or both
+			// directions are now done: tear both sides down.
 			client.Close()
 			remote.Close()
 			return
 		}
+		// This direction ended cleanly: pass the close on and let the
+		// other direction finish (bounded by halfOpenIdle).
 		if hc, ok := dst.(interface{ CloseWrite() error }); ok {
 			hc.CloseWrite()
 		} else {
 			dst.Close()
 		}
+		src.SetReadDeadline(time.Now()) // nothing more to read here
+		other := remote
+		if src == remote {
+			other = client
+		}
+		other.SetReadDeadline(time.Now().Add(halfOpenIdle))
 	}
 	wg.Add(2)
 	go cp(remote, client, upCtr, &up)
@@ -390,13 +536,34 @@ func relay(client, remote net.Conn, upCtr, downCtr *atomic.Int64) (up, down int6
 	return up, down
 }
 
+// idleReader extends the read deadline before every read once the other
+// direction has finished, so a half-closed session ends after a quiet
+// period but a long one-way transfer keeps going.
+type idleReader struct {
+	c    net.Conn
+	half *atomic.Bool
+	idle time.Duration
+}
+
+func (r *idleReader) Read(p []byte) (int, error) {
+	if r.half.Load() {
+		r.c.SetReadDeadline(time.Now().Add(r.idle))
+	}
+	return r.c.Read(p)
+}
+
 // ---- UDP ASSOCIATE ----
 
 func (s *Server) udpAssociate(c net.Conn, req Addr) {
 	b := s.binding.Load()
-	if !b.Up {
+	switch {
+	case b.Mode == ModeBlock:
+		WriteReply(c, RepNotAllowed, Addr{})
+		s.Logf("%s UDP ASSOCIATE refused: %s", s.prefix(b), orWhy(b.Why, "blocked by its rule"))
+		return
+	case b.Mode == ModeNetwork && !b.Up:
 		WriteReply(c, RepNetworkUnreachable, Addr{})
-		s.Logf("[%s] UDP ASSOCIATE refused: network is not connected", b.Name)
+		s.Logf("%s UDP ASSOCIATE refused: %s", s.prefix(b), orWhy(b.Why, b.Name+" is not connected"))
 		return
 	}
 	clientIP := c.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
@@ -405,11 +572,15 @@ func (s *Server) udpAssociate(c net.Conn, req Addr) {
 		WriteReply(c, RepGeneralFailure, Addr{})
 		return
 	}
-	if !s.track(relayConn) {
+	if !s.track(relayConn, kindAux) {
 		relayConn.Close()
 		return
 	}
 	defer s.untrack(relayConn)
+	if !s.mark(c, kindUDP) {
+		relayConn.Close()
+		return
+	}
 
 	a := &association{s: s, b: b, relay: relayConn, clientIP: clientIP, cache: map[string]dnsEntry{}}
 	if req.Domain == "" && req.IP.IsValid() && !req.IP.IsUnspecified() && req.Port != 0 {
@@ -424,7 +595,7 @@ func (s *Server) udpAssociate(c net.Conn, req Addr) {
 	s.Stats.UDPTotal.Add(1)
 	s.Stats.UDPActive.Add(1)
 	defer s.Stats.UDPActive.Add(-1)
-	s.vlog("[%s] UDP ASSOCIATE relay %s for %s", b.Name, bound, c.RemoteAddr())
+	s.vlog("%s UDP ASSOCIATE relay %s for %s", s.prefix(b), bound, c.RemoteAddr())
 
 	done := make(chan struct{})
 	go func() {
@@ -435,7 +606,7 @@ func (s *Server) udpAssociate(c net.Conn, req Addr) {
 	io.Copy(io.Discard, c)
 	a.close()
 	<-done
-	s.vlog("[%s] UDP ASSOCIATE %s closed", b.Name, bound)
+	s.vlog("%s UDP ASSOCIATE %s closed", s.prefix(b), bound)
 }
 
 type dnsEntry struct {
@@ -599,7 +770,7 @@ func (a *association) warnFamily(ip netip.Addr) {
 	if ip.Is6() {
 		fam = "IPv6"
 	}
-	a.s.vlog("[%s] UDP to %s dropped: %s has no %s", a.b.Name, ip, a.b.Name, fam)
+	a.s.vlog("%s UDP to %s dropped: %s has no %s", a.s.prefix(a.b), ip, a.b.Name, fam)
 }
 
 func (a *association) outFor(ip netip.Addr) (*net.UDPConn, error) {
@@ -617,7 +788,7 @@ func (a *association) outFor(ip netip.Addr) (*net.UDPConn, error) {
 	}
 	c, err := ifbind.ListenUDP(context.Background(), network, src, idx)
 	if err != nil {
-		a.s.Logf("[%s] UDP socket on %s failed: %v", a.b.Name, src, err)
+		a.s.Logf("%s UDP socket on %s failed: %v", a.s.prefix(a.b), src, err)
 		return nil, err
 	}
 	*slot = c
@@ -683,6 +854,9 @@ func (s *Server) resolve(ctx context.Context, host string, b *Binding) ([]netip.
 	if s.Resolve != nil {
 		return s.Resolve(ctx, host, b)
 	}
+	if b.Mode == ModeDefault {
+		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	}
 	var servers []netip.Addr
 	for _, d := range b.DNS {
 		d = d.Unmap()
@@ -725,4 +899,11 @@ func (s *Server) resolve(ctx context.Context, host string, b *Binding) ([]netip.
 		return nil, err
 	}
 	return ips, nil
+}
+
+func orWhy(why, fallback string) string {
+	if why != "" {
+		return why
+	}
+	return fallback
 }

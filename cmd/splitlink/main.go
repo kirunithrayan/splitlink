@@ -1,6 +1,7 @@
 // Command splitlink is a per-app network router for Windows.
 //
-// Commands so far: diag (Phase 0), default/restore/status/network (Phase 1).
+// Commands so far: diag (Phase 0), default/restore/status/network (Phase 1),
+// app/engine/check (Phase 2).
 package main
 
 import (
@@ -38,8 +39,18 @@ func main() {
 		os.Exit(cmdNetwork(os.Args[2:]))
 	case "setup":
 		os.Exit(cmdSetup(os.Args[2:]))
-	case "proxy", "proxies":
-		os.Exit(cmdProxy(os.Args[2:]))
+	case "app", "apps":
+		os.Exit(cmdApp(os.Args[2:]))
+	case "engine":
+		os.Exit(cmdEngine(os.Args[2:]))
+	case "check":
+		os.Exit(cmdCheck(os.Args[2:]))
+	case "proxy":
+		if len(os.Args) > 2 && os.Args[2] == "check" { // earlier name
+			os.Exit(cmdCheck(os.Args[3:]))
+		}
+		fmt.Fprintln(os.Stderr, `"splitlink proxy" is now "splitlink engine": one port per app (see "splitlink app").`)
+		os.Exit(2)
 	case "help", "-h", "--help":
 		usage(os.Stdout)
 	default:
@@ -64,13 +75,19 @@ Usage:
   splitlink status                    Show the session and where new connections go
   splitlink setup [--status|--undo]   Let Windows keep several networks connected at once
                                       (records the original policy first). Needs admin.
-  splitlink proxy [<net> ...] [--verbose] [--stats 10s] [--for 1m]
-                                      Run a SOCKS5 proxy on 127.0.0.1 for each network
-                                      (default: every connected network). Apps pointed
-                                      at a proxy use that network. No admin needed.
-  splitlink proxy check [<net> ...] [--download MB] [--udp N]
-                                      Prove each network's proxy sends TCP and UDP out
-                                      through that network (adapter counters, public IP).
+  splitlink app [list]                List managed apps, their ports and routes
+  splitlink app add <name> <exe> [--route <net|default|block>] [--on-down block|fallback]
+                                      Manage an app: it gets its own 127.0.0.1 port for good
+  splitlink app route <name> <net|default|block> [--on-down block|fallback]
+                                      Save an app's rule
+  splitlink app remove <name>         Stop managing an app
+  splitlink engine [--verbose] [--for 1m]
+                                      Run every managed app's port. Type "switch <app>
+                                      <net>" to move an app live; only its connections
+                                      reconnect. No admin needed.
+  splitlink check [<net> ...] [--download MB] [--udp N]
+                                      Prove traffic routed to each network leaves through
+                                      it (adapter counters, public IP).
 
 <net> is a nickname, adapter name, interface index or GUID.
 

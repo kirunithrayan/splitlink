@@ -35,25 +35,36 @@ func TestNicknameRoundTripAndRules(t *testing.T) {
 	}
 }
 
-func TestProxyPortAssignment(t *testing.T) {
-	c := &Config{Networks: map[string]*Network{}}
-	p1, ch := c.ProxyPort("{a}", "WiFi", "", nil)
-	if p1 != FirstProxyPort || !ch {
-		t.Fatalf("first port %d changed=%v", p1, ch)
+func TestAppPortsAndRules(t *testing.T) {
+	c := &Config{Networks: map[string]*Network{}, Apps: map[string]*App{}}
+	a, err := c.AddApp("Discord", "Discord.exe", nil)
+	if err != nil || a.Port != FirstAppPort || a.Route != "default" {
+		t.Fatalf("%+v %v", a, err)
 	}
-	busy := func(p uint16) bool { return p != FirstProxyPort+1 } // 10802 taken by another program
-	p2, _ := c.ProxyPort("{B}", "Ethernet", "", busy)
-	if p2 != FirstProxyPort+2 {
-		t.Fatalf("second port %d, want %d", p2, FirstProxyPort+2)
+	busy := func(p uint16) bool { return p != FirstAppPort+1 } // 10802 taken by another program
+	b, _ := c.AddApp("Firefox", `C:\Program Files\Mozilla Firefox\firefox.exe`, busy)
+	if b.Port != FirstAppPort+2 {
+		t.Fatalf("second port %d, want %d", b.Port, FirstAppPort+2)
 	}
-	again, ch := c.ProxyPort("{A}", "WiFi", "", nil) // GUID case-insensitive, kept
-	if again != p1 || ch {
-		t.Fatalf("port not kept: %d changed=%v", again, ch)
+	if _, err := c.AddApp("discord", "other.exe", nil); err == nil {
+		t.Fatal("duplicate name accepted")
 	}
-	if err := c.SetNickname("{A}", "WiFi", "", "college"); err != nil {
-		t.Fatal(err)
+	if _, err := c.AddApp("Discord 2", "DISCORD.EXE", nil); err == nil {
+		t.Fatal("same executable managed twice")
 	}
-	if c.Networks["{A}"].ProxyPort != p1 {
-		t.Fatal("nickname change lost the port")
+	if _, err := c.AddApp("Notes", "notes.txt", nil); err == nil {
+		t.Fatal("non-exe accepted")
+	}
+	// Removing an app frees its port for the next one.
+	c.RemoveApp("DISCORD")
+	d, _ := c.AddApp("qBittorrent", "qbittorrent.exe", nil)
+	if d.Port != FirstAppPort {
+		t.Fatalf("freed port not reused: %d", d.Port)
+	}
+	if got, ok := c.App("QBITTORRENT"); !ok || got != d {
+		t.Fatal("lookup by name is not case-insensitive")
+	}
+	if err := c.SetNickname("{A}", "WiFi", "", "default"); err == nil {
+		t.Fatal("route word accepted as a nickname")
 	}
 }

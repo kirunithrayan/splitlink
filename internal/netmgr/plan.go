@@ -7,6 +7,7 @@ package netmgr
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 )
 
@@ -210,6 +211,58 @@ func Plan(ifaces []Iface, target string, o Options) (changes []Change, notes []s
 			return true
 		}
 		return false
+	})
+	return changes, notes, nil
+}
+
+// PlanFromOriginals plans target as the default network starting from the
+// original settings of the adapters SplitLink has already changed (saved),
+// and returns the changes needed from the current settings. Moving the
+// default from A to B therefore undoes what was done for A instead of
+// stacking on it, and an adapter no longer in the way goes back to its
+// original setting. Like Plan it is idempotent. An original automatic
+// metric is assumed to be the value Windows used when it was saved.
+func PlanFromOriginals(ifaces []Iface, saved map[string]SavedIface, target string, o Options) (changes []Change, notes []string, err error) {
+	virt := slices.Clone(ifaces)
+	desired := map[string]Setting{}
+	key := func(g string, f Family) string { return g + "/" + f.String() }
+	for i := range virt {
+		sv, ok := saved[virt[i].GUID]
+		if !ok {
+			continue
+		}
+		for _, f := range Families {
+			if s, fs := sv.Fam(f), virt[i].Fam(f); s != nil && fs.Present {
+				fs.Setting, fs.Metric = *s, s.Metric
+				desired[key(virt[i].GUID, f)] = *s
+			}
+		}
+	}
+	want, notes, err := Plan(virt, target, o)
+	if err != nil {
+		return nil, notes, err
+	}
+	reasons := map[string]string{}
+	for _, c := range want {
+		desired[key(c.GUID, c.Family)] = c.To
+		reasons[key(c.GUID, c.Family)] = c.Reason
+	}
+	for _, it := range ifaces {
+		for _, f := range Families {
+			fs := it.Fam(f)
+			d, ok := desired[key(it.GUID, f)]
+			if !fs.Present || !ok || fs.Setting.Same(d) {
+				continue
+			}
+			r := reasons[key(it.GUID, f)]
+			if r == "" {
+				r = "back to its original setting; no longer needed for the default network"
+			}
+			changes = append(changes, Change{GUID: it.GUID, Alias: it.Alias, Family: f, From: fs.Setting, To: d, Reason: r})
+		}
+	}
+	sort.SliceStable(changes, func(i, j int) bool {
+		return changes[i].GUID == target && changes[j].GUID != target
 	})
 	return changes, notes, nil
 }

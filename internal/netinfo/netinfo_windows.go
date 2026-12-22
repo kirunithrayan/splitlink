@@ -129,6 +129,32 @@ func IgnoreDefaultRoutes() (map[string]bool, error) {
 	return m, nil
 }
 
+// IPv6Internet reads Windows' own verdict (Network Connectivity Status
+// Indicator) of whether each network's IPv6 reaches the internet, keyed by
+// interface index. Networks without a connection profile are absent. It
+// takes about a second.
+func IPv6Internet() (map[uint32]bool, error) {
+	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command",
+		"Get-NetConnectionProfile | ForEach-Object { '{0}/{1}' -f $_.InterfaceIndex,$_.IPv6Connectivity }")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("Get-NetConnectionProfile: %w", err)
+	}
+	m := map[uint32]bool{}
+	for _, line := range strings.Split(string(out), "\n") {
+		idx, conn, ok := strings.Cut(strings.TrimSpace(line), "/")
+		if !ok {
+			continue
+		}
+		var i uint32
+		if _, err := fmt.Sscan(idx, &i); err == nil {
+			m[i] = conn == "Internet"
+		}
+	}
+	return m, nil
+}
+
 // OverlayIgnoreDefaultRoutes fills FamilyInfo.DisableDefaultRoutes from
 // IgnoreDefaultRoutes.
 func OverlayIgnoreDefaultRoutes(adapters []Adapter) error {

@@ -163,6 +163,10 @@ func (u *UDPAssociation) LocalAddr() netip.AddrPort {
 // Relay is the proxy's UDP relay address.
 func (u *UDPAssociation) Relay() netip.AddrPort { return u.relay }
 
+// Wait blocks until the proxy ends the association (it closes the control
+// connection) or Close is called.
+func (u *UDPAssociation) Wait() { io.Copy(io.Discard, u.ctrl) }
+
 // Close ends the association.
 func (u *UDPAssociation) Close() error {
 	u.ctrl.Close()

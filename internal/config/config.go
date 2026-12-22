@@ -1,5 +1,6 @@
 // Package config stores user settings in a readable JSON file: network
-// nicknames and proxy ports so far; later phases add rules and profiles.
+// nicknames (by interface GUID) and managed apps with their fixed proxy
+// ports and routes. Phase 4 grows the app rules into profiles.
 package config
 
 import (
@@ -9,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -16,56 +18,41 @@ import (
 // interface GUID (never by name or IP, which change).
 type Network struct {
 	Nickname string `json:"nickname,omitempty"`
-	// LastAlias and LastDescription are informational: they help a person
-	// reading the file recognise the GUID.
+	// LastAlias and LastDescription help a person reading the file
+	// recognise the GUID, and let SplitLink name a network that is not
+	// connected right now (a phone tether's adapter disappears when
+	// unplugged).
 	LastAlias       string `json:"lastAlias,omitempty"`
 	LastDescription string `json:"lastDescription,omitempty"`
-	// ProxyPort is the 127.0.0.1 port of this network's SOCKS5 proxy. It is
-	// assigned once and kept, so redirect configs stay valid.
-	ProxyPort uint16 `json:"proxyPort,omitempty"`
 }
 
-// FirstProxyPort is where automatic proxy port assignment starts.
-const FirstProxyPort = 10801
-
-// ProxyPort returns the network's proxy port, assigning the lowest unused
-// port from FirstProxyPort when it has none. free reports whether a port
-// can be listened on now (nil means do not check). The caller saves the
-// config if changed is true.
-func (c *Config) ProxyPort(guid, alias, desc string, free func(uint16) bool) (port uint16, changed bool) {
-	guid = strings.ToUpper(guid)
-	n := c.Networks[guid]
-	if n != nil && n.ProxyPort != 0 {
-		return n.ProxyPort, false
-	}
-	used := map[uint16]bool{}
-	for _, o := range c.Networks {
-		used[o.ProxyPort] = true
-	}
-	p := uint16(FirstProxyPort)
-	for used[p] || (free != nil && !free(p)) {
-		p++
-	}
-	if n == nil {
-		n = &Network{}
-		c.Networks[guid] = n
-	}
-	n.ProxyPort = p
-	if n.LastAlias == "" {
-		n.LastAlias, n.LastDescription = alias, desc
-	}
-	return p, true
+// App is one managed app. Its Port is fixed for the app's life, whatever
+// its route, so switching never reloads the redirector.
+type App struct {
+	Name string `json:"name"`
+	// Match is the executable's file name ("discord.exe") or full path.
+	Match string `json:"match"`
+	Port  uint16 `json:"port"`
+	// Route is "default", "block" or a network's interface GUID.
+	Route string `json:"route"`
+	// OnNetworkDown is "block" (the default) or "fallback".
+	OnNetworkDown string `json:"onNetworkDown,omitempty"`
 }
 
 // Config is the whole file.
 type Config struct {
 	Version  int                 `json:"version"`
 	Networks map[string]*Network `json:"networks"`
+	// Apps is keyed by the app's name in lower case.
+	Apps map[string]*App `json:"apps,omitempty"`
 }
+
+// FirstAppPort is where app port assignment starts.
+const FirstAppPort = 10801
 
 // Load reads path; a missing file yields an empty config.
 func Load(path string) (*Config, error) {
-	c := &Config{Version: 1, Networks: map[string]*Network{}}
+	c := &Config{Version: 1, Networks: map[string]*Network{}, Apps: map[string]*App{}}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return c, nil
@@ -78,6 +65,9 @@ func Load(path string) (*Config, error) {
 	}
 	if c.Networks == nil {
 		c.Networks = map[string]*Network{}
+	}
+	if c.Apps == nil {
+		c.Apps = map[string]*App{}
 	}
 	return c, nil
 }
@@ -106,6 +96,23 @@ func (c *Config) Nickname(guid string) string {
 	return ""
 }
 
+// Remember records a network's current alias and description, so it can
+// be named later while it is not connected. It reports whether anything
+// changed.
+func (c *Config) Remember(guid, alias, desc string) bool {
+	guid = strings.ToUpper(guid)
+	n := c.Networks[guid]
+	if n == nil {
+		n = &Network{}
+		c.Networks[guid] = n
+	}
+	if n.LastAlias == alias && n.LastDescription == desc {
+		return false
+	}
+	n.LastAlias, n.LastDescription = alias, desc
+	return true
+}
+
 // SetNickname sets or clears (empty name) a nickname. Nicknames are unique,
 // case-insensitively, and cannot look like a GUID or an interface index.
 func (c *Config) SetNickname(guid, alias, desc, name string) error {
@@ -114,6 +121,9 @@ func (c *Config) SetNickname(guid, alias, desc, name string) error {
 	if name != "" {
 		if strings.HasPrefix(name, "{") || isDigits(name) {
 			return fmt.Errorf("nickname %q could be confused with a GUID or interface index", name)
+		}
+		if reserved(name) {
+			return fmt.Errorf("%q is a route word (default, block); choose another nickname", name)
 		}
 		for g, n := range c.Networks {
 			if g != guid && strings.EqualFold(n.Nickname, name) {
@@ -130,6 +140,14 @@ func (c *Config) SetNickname(guid, alias, desc, name string) error {
 	return nil
 }
 
+func reserved(name string) bool {
+	switch strings.ToLower(name) {
+	case "default", "block", "blocked":
+		return true
+	}
+	return false
+}
+
 func isDigits(s string) bool {
 	if s == "" {
 		return false
@@ -140,4 +158,65 @@ func isDigits(s string) bool {
 		}
 	}
 	return true
+}
+
+// AppKey is the map key for an app name.
+func AppKey(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
+
+// AddApp adds a managed app with the lowest port from FirstAppPort that no
+// other app uses and that free (if not nil) reports as available. New apps
+// start on the default network.
+func (c *Config) AddApp(name, match string, free func(uint16) bool) (*App, error) {
+	name, match = strings.TrimSpace(name), strings.TrimSpace(match)
+	key := AppKey(name)
+	switch {
+	case key == "":
+		return nil, errors.New("an app needs a name")
+	case c.Apps[key] != nil:
+		return nil, fmt.Errorf("an app called %q is already managed", name)
+	case !strings.HasSuffix(strings.ToLower(match), ".exe"):
+		return nil, fmt.Errorf("%q is not an .exe name or path", match)
+	}
+	for _, a := range c.Apps {
+		if strings.EqualFold(a.Match, match) {
+			return nil, fmt.Errorf("%s is already managed as %q", match, a.Name)
+		}
+	}
+	used := map[uint16]bool{}
+	for _, a := range c.Apps {
+		used[a.Port] = true
+	}
+	p := uint16(FirstAppPort)
+	for used[p] || (free != nil && !free(p)) {
+		p++
+	}
+	a := &App{Name: name, Match: match, Port: p, Route: "default"}
+	c.Apps[key] = a
+	return a, nil
+}
+
+// App finds a managed app by name (case-insensitive).
+func (c *Config) App(name string) (*App, bool) {
+	a, ok := c.Apps[AppKey(name)]
+	return a, ok
+}
+
+// RemoveApp forgets a managed app.
+func (c *Config) RemoveApp(name string) bool {
+	key := AppKey(name)
+	if _, ok := c.Apps[key]; !ok {
+		return false
+	}
+	delete(c.Apps, key)
+	return true
+}
+
+// AppKeys returns the app keys in sorted order.
+func (c *Config) AppKeys() []string {
+	keys := make([]string, 0, len(c.Apps))
+	for k := range c.Apps {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }

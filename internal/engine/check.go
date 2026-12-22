@@ -1,4 +1,4 @@
-package proxy
+package engine
 
 import (
 	"bufio"
@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"splitlink/internal/socks"
@@ -294,10 +295,11 @@ func (d DownloadResult) Mbps() float64 {
 	return float64(d.Bytes) * 8 / d.Took.Seconds() / 1e6
 }
 
-// Download fetches size bytes using dial. onBody runs when the response
-// headers have arrived and onDone when the body has been read, so callers
-// can read adapter counters over just the transfer.
-func Download(ctx context.Context, dial DialFunc, size int, onBody, onDone func()) (DownloadResult, error) {
+// Download fetches size bytes using dial, or as many as arrive within
+// limit on a slow network. onBody runs when the response headers have
+// arrived and onDone when the body has been read, so callers can read
+// adapter counters over just the transfer.
+func Download(ctx context.Context, dial DialFunc, size int, limit time.Duration, onBody, onDone func()) (DownloadResult, error) {
 	var r DownloadResult
 	req, _ := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf(DownloadURL, size), nil)
 	resp, err := HTTPClient(dial, 60*time.Second).Do(req)
@@ -312,8 +314,14 @@ func Download(ctx context.Context, dial DialFunc, size int, onBody, onDone func(
 		onBody()
 	}
 	start := time.Now()
+	var timeUp atomic.Bool
+	stop := time.AfterFunc(limit, func() { timeUp.Store(true); resp.Body.Close() })
 	r.Bytes, err = io.Copy(io.Discard, resp.Body)
 	r.Took = time.Since(start)
+	stop.Stop()
+	if timeUp.Load() {
+		err = nil // stopped on purpose; Bytes says how much arrived
+	}
 	if onDone != nil {
 		onDone()
 	}

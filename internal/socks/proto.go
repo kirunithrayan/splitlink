@@ -1,6 +1,6 @@
 // Package socks implements the SOCKS5 server (RFC 1928) SplitLink runs once
-// per network: TCP CONNECT and UDP ASSOCIATE, no authentication, listening
-// on 127.0.0.1 only.
+// per managed app: TCP CONNECT and UDP ASSOCIATE, no authentication,
+// listening on 127.0.0.1 only. Its outbound route can be switched live.
 package socks
 
 import (

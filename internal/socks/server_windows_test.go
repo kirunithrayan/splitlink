@@ -27,10 +27,13 @@ func loBinding() Binding {
 	return Binding{Name: "test", Up: true, Src4: lo4}
 }
 
-func startServer(t *testing.T, b Binding) *Server {
+func startServer(t *testing.T, b Binding, opts ...func(*Server)) *Server {
 	t.Helper()
 	s := NewServer(b)
 	s.Logf = t.Logf
+	for _, o := range opts {
+		o(s)
+	}
 	s.Resolve = func(_ context.Context, host string, b *Binding) ([]netip.Addr, error) {
 		switch host {
 		case "echo.test":

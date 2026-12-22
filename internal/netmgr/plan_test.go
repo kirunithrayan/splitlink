@@ -246,3 +246,76 @@ func TestDiffRoutes(t *testing.T) {
 		t.Fatalf("gone %v added %v", gone, added)
 	}
 }
+
+// TestRetargetUndoesPreviousDefault moves the default WiFi -> tether ->
+// WiFi the way Manager does (originals saved before each first change) and
+// checks nothing stacks: each step ends exactly where a fresh start on
+// that network would, and every adapter the new default no longer needs
+// is back on its original setting.
+func TestRetargetUndoesPreviousDefault(t *testing.T) {
+	ifaces := machine()
+	saved := map[string]SavedIface{}
+	step := func(target string) []Change {
+		t.Helper()
+		changes, _, err := PlanFromOriginals(ifaces, saved, target, DefaultOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range changes {
+			if _, ok := saved[c.GUID]; !ok {
+				for _, it := range ifaces {
+					if it.GUID == c.GUID {
+						saved[c.GUID] = SaveOriginal(it)
+					}
+				}
+			}
+		}
+		applyAll(ifaces, changes)
+		again, _, _ := PlanFromOriginals(ifaces, saved, target, DefaultOptions())
+		if len(again) != 0 {
+			t.Fatalf("not idempotent after moving to %s: %v", target, again)
+		}
+		return changes
+	}
+	settings := func() map[string]Setting {
+		out := map[string]Setting{}
+		for _, it := range ifaces {
+			out[it.GUID+"/4"], out[it.GUID+"/6"] = it.V4.Setting, it.V6.Setting
+		}
+		return out
+	}
+
+	step(wifi)
+	afterWiFi := settings()
+	if s := afterWiFi[tether+"/6"]; !s.DisableDefaultRoutes {
+		t.Fatalf("WiFi default left tether IPv6 on: %v", s)
+	}
+
+	ch := step(tether)
+	if c := find(t, ch, wifi, V4); !c.To.Same(auto(50)) || !strings.Contains(c.Reason, "original") {
+		t.Fatalf("WiFi IPv4 not returned to its original: %v", c)
+	}
+	if c := find(t, ch, tether, V6); c.To.DisableDefaultRoutes || c.To.Auto || c.To.Metric != 1 {
+		t.Fatalf("tether IPv6 not made the default: %v", c)
+	}
+	got := settings()
+	if !got[wifi+"/4"].Same(auto(50)) || !got[tether+"/4"].Same(manual(1)) {
+		t.Fatalf("after moving to the tether: %v", got)
+	}
+
+	step(wifi)
+	for k, v := range settings() {
+		if !v.Same(afterWiFi[k]) {
+			t.Fatalf("WiFi -> tether -> WiFi left %s at %v, a fresh start gives %v", k, v, afterWiFi[k])
+		}
+	}
+	// Restoring the saved originals gives back the machine exactly.
+	orig := machine()
+	for _, o := range orig {
+		for _, f := range Families {
+			if s := saved[o.GUID].Fam(f); s != nil && !s.Same(o.Fam(f).Setting) {
+				t.Fatalf("saved original of %s %s is %v, was %v", o.Alias, f, s, o.Fam(f).Setting)
+			}
+		}
+	}
+}

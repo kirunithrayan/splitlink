@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"flag"
 	"fmt"
@@ -218,7 +219,16 @@ func cmdDefault(args []string) int {
 	} else {
 		fmt.Println("Press Ctrl+C to stop and restore the original settings.")
 	}
+	fmt.Println(`Type "set <network>" to make another network the default now, or "stop" to restore.`)
 
+	lines := make(chan string)
+	go func() {
+		sc := bufio.NewScanner(os.Stdin)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		close(lines)
+	}()
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 loop:
@@ -230,6 +240,31 @@ loop:
 		case <-timer:
 			fmt.Println("Time is up.")
 			break loop
+		case line, ok := <-lines:
+			if !ok {
+				lines = nil // no console input: keep running until Ctrl+C or --for
+				continue
+			}
+			f := strings.Fields(line)
+			if len(f) == 0 {
+				continue
+			}
+			switch strings.ToLower(f[0]) {
+			case "stop", "quit", "restore", "q":
+				break loop
+			case "set", "default":
+				if len(f) < 2 {
+					fmt.Println("usage: set <network>")
+					continue
+				}
+				retarget(m, strings.Join(f[1:], " "), cfg, *keepV6)
+			case "status":
+				if sess := m.Session(); sess != nil {
+					fmt.Printf("Default network: %s.\n", displayName(sess.Target, sess.TargetAlias, cfg))
+				}
+			default:
+				fmt.Println(`unknown command; type "set <network>" or "stop"`)
+			}
 		case <-tick.C:
 			applied, err := m.Reconcile()
 			if err != nil {
@@ -247,6 +282,38 @@ loop:
 		return 1
 	}
 	return 0
+}
+
+// retarget moves the session's default network and reports it.
+func retarget(m *netmgr.Manager, arg string, cfg *config.Config, keepV6 bool) {
+	snap, err := netmgr.Read()
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	a, err := resolveNetwork(arg, snap.Adapters, cfg)
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	name := displayName(a.GUID, a.Alias, cfg)
+	changes, notes, err := m.Retarget(a.GUID)
+	if err != nil {
+		fmt.Println("WARNING:", err)
+		return
+	}
+	for _, c := range changes {
+		fmt.Println("  changed", c.String())
+	}
+	for _, n := range notes {
+		fmt.Println("  note:", n)
+	}
+	t, _ := snap.Find(a.GUID)
+	if !reportChecks(os.Stdout, a.GUID, t, keepV6) {
+		fmt.Println("WARNING: the connection check above did not match.")
+	}
+	fmt.Printf("Default network is now %s.\n", name)
+	fmt.Println("Existing connections of apps without a rule keep their network until they reconnect.")
 }
 
 // reportChecks opens real connections the way an app without a rule would

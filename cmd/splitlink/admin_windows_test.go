@@ -10,6 +10,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -71,6 +72,7 @@ func assertSameAsBefore(t *testing.T, label string, before settingsSnap, routesB
 }
 
 type proc struct {
+	in    io.WriteCloser
 	cmd   *exec.Cmd
 	lines chan string
 	out   strings.Builder
@@ -79,7 +81,21 @@ type proc struct {
 
 func startSplitlink(t *testing.T, exe, home string, newGroup bool, args ...string) *proc {
 	t.Helper()
+	return startSplitlinkIn(t, exe, home, newGroup, false, args...)
+}
+
+// startSplitlinkIn optionally connects a pipe to the process's input, for
+// typed commands.
+func startSplitlinkIn(t *testing.T, exe, home string, newGroup, input bool, args ...string) *proc {
+	t.Helper()
 	cmd := exec.Command(exe, args...)
+	var in io.WriteCloser
+	if input {
+		var err error
+		if in, err = cmd.StdinPipe(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	cmd.Env = append(os.Environ(), "SPLITLINK_HOME="+home)
 	if newGroup {
 		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP}
@@ -92,7 +108,7 @@ func startSplitlink(t *testing.T, exe, home string, newGroup bool, args ...strin
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	p := &proc{cmd: cmd, lines: make(chan string, 256), done: make(chan error, 1)}
+	p := &proc{in: in, cmd: cmd, lines: make(chan string, 256), done: make(chan error, 1)}
 	go func() {
 		sc := bufio.NewScanner(stdout)
 		for sc.Scan() {
@@ -358,6 +374,35 @@ func TestAdminDefaultSwitching(t *testing.T) {
 				t.Fatalf("restore exit %d", code)
 			}
 			assertSameAsBefore(t, "after crash + restore", before, routesBefore)
+		})
+	}
+
+	// Move the default between every pair of networks during one session,
+	// then restore: the end state must equal the original exactly.
+	if len(targets) >= 2 {
+		t.Run("retarget", func(t *testing.T) {
+			a, b := targets[0], targets[1]
+			p := startSplitlinkIn(t, exe, home, true, true, "default", "set", a.GUID)
+			p.waitFor(t, "Press Ctrl+C", 30*time.Second)
+			assertDefaultIs(t, "first default", a.GUID, a.IfIndex)
+			for i, tg := range []*netmgr.Iface{b, a, b} {
+				fmt.Fprintf(p.in, "set %s\n", tg.GUID)
+				p.waitFor(t, "Default network is now", 30*time.Second)
+				assertDefaultIs(t, fmt.Sprintf("after move %d to %s", i+1, tg.Alias), tg.GUID, tg.IfIndex)
+				assertIPv6Path(t, fmt.Sprintf("after move %d", i+1), tg)
+				assertReaderMatchesWindows(t, fmt.Sprintf("after move %d", i+1))
+			}
+			fmt.Fprintln(p.in, "set NoSuchNetwork")
+			p.waitFor(t, "no network called", 10*time.Second)
+			assertDefaultIs(t, "after a bad set (kept)", b.GUID, b.IfIndex)
+			fmt.Fprintln(p.in, "stop")
+			code := p.wait(t, 40*time.Second)
+			t.Logf("output:\n%s", p.out.String())
+			if code != 0 || !strings.Contains(p.out.String(), "verified: every saved setting matches") {
+				t.Fatalf("exit %d, restore not verified", code)
+			}
+			assertCleanOutput(t, p.out.String())
+			assertSameAsBefore(t, "after retarget + stop", before, routesBefore)
 		})
 	}
 

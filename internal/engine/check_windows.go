@@ -1,6 +1,6 @@
 //go:build windows
 
-package proxy
+package engine
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"sort"
+	"strings"
 	"time"
 
 	"splitlink/internal/ifbind"
@@ -54,9 +55,15 @@ func (r *NetCheck) unproven(f string, a ...any) {
 	r.Unproven = append(r.Unproven, fmt.Sprintf(f, a...))
 }
 
-// RunCheck starts a temporary proxy for each network (on free 127.0.0.1
-// ports) and checks them one after another, so one check's traffic does
-// not land in another's counters.
+// Network names a network to check.
+type Network struct {
+	GUID string
+	Name string
+}
+
+// RunCheck starts a temporary app port routed to each network (on free
+// 127.0.0.1 ports) and checks them one after another, so one check's
+// traffic does not land in another's counters.
 func RunCheck(ctx context.Context, nets []Network, adapters []netinfo.Adapter, o CheckOptions) ([]NetCheck, error) {
 	if o.DNSQueries == 0 {
 		o.DNSQueries = 300
@@ -64,16 +71,24 @@ func RunCheck(ctx context.Context, nets []Network, adapters []netinfo.Adapter, o
 	if o.Attempts == 0 {
 		o.Attempts = 3
 	}
-	var set Set
-	tmp := make([]Network, len(nets))
+	names := map[string]string{}
+	for _, n := range nets {
+		names[strings.ToUpper(n.GUID)] = n.Name
+	}
+	eng := New()
+	eng.NetworkName = func(guid, alias string) string {
+		if n := names[strings.ToUpper(guid)]; n != "" {
+			return n
+		}
+		return alias
+	}
+	eng.SetAdapters(adapters)
+	defer eng.Close()
 	for i, n := range nets {
-		tmp[i] = n
-		tmp[i].Port = 0
+		if err := eng.Add(App{ID: fmt.Sprintf("check-%d", i), Name: "check " + n.Name, Route: Via(n.GUID)}); err != nil {
+			return nil, err
+		}
 	}
-	if err := set.Start(tmp, adapters); err != nil {
-		return nil, err
-	}
-	defer set.Close()
 
 	m := meter{watch: map[string]netinfo.Adapter{}}
 	for _, n := range nets {
@@ -82,8 +97,8 @@ func RunCheck(ctx context.Context, nets []Network, adapters []netinfo.Adapter, o
 		}
 	}
 	var out []NetCheck
-	for _, p := range set.Proxies() {
-		out = append(out, checkOne(ctx, p, m, o))
+	for i := range nets {
+		out = append(out, checkOne(ctx, eng.proxy(fmt.Sprintf("check-%d", i)), m, o))
 	}
 	return out, nil
 }
@@ -402,8 +417,17 @@ func checkUDP(ctx context.Context, p *Proxy, r *NetCheck, m meter, o CheckOption
 			for p.Server.Stats.UDPUp.Load()-upBefore < want && time.Now().Before(deadline) {
 				time.Sleep(5 * time.Millisecond)
 			}
-			time.Sleep(150 * time.Millisecond) // WiFi drivers update counters in batches
-			w = m.span(before, start)
+			// WiFi drivers update their counters late and in batches (up
+			// to a few hundred ms, measured), so give our adapter up to
+			// 1.5s to show the burst. Other traffic cannot fake it: judge
+			// compares against what the adapter usually counts.
+			for settle := time.Now().Add(1500 * time.Millisecond); ; {
+				time.Sleep(150 * time.Millisecond)
+				w = m.span(before, start)
+				if outPackets.get(w.d[p.GUID]) >= int64(o.DNSQueries) || time.Now().After(settle) {
+					break
+				}
+			}
 		})
 		path.Close()
 		cancel()
@@ -489,6 +513,13 @@ func interleavedDNS(ctx context.Context, p *Proxy, n int, gap time.Duration) (vi
 	return via, direct, n, nil
 }
 
+// A check download stops after downloadLimit on a slow network; less than
+// minDownload would drown in other apps' traffic and proves nothing.
+const (
+	downloadLimit = 10 * time.Second
+	minDownload   = 100_000
+)
+
 func checkDownload(ctx context.Context, p *Proxy, r *NetCheck, m meter, o CheckOptions, via DialFunc) {
 	var w window
 	var v verdict
@@ -499,19 +530,23 @@ func checkDownload(ctx context.Context, p *Proxy, r *NetCheck, m meter, o CheckO
 		var start time.Time
 		c, cancel := context.WithTimeout(ctx, 90*time.Second)
 		var err error
-		r.Download, err = Download(c, via, o.DownloadBytes,
+		r.Download, err = Download(c, via, o.DownloadBytes, downloadLimit,
 			func() { before, start = m.read(), time.Now() },
 			func() { w = m.span(before, start) })
 		cancel()
 		if err != nil {
 			c, cancel := context.WithTimeout(ctx, 90*time.Second)
-			_, derr := Download(c, directDial(r.Binding, "tcp4"), o.DownloadBytes, nil, nil)
+			_, derr := Download(c, directDial(r.Binding, "tcp4"), o.DownloadBytes, downloadLimit, nil, nil)
 			cancel()
 			if derr != nil {
 				r.network("the test download fails on this network, with or without SplitLink: %v", derr)
 			} else {
 				r.problem("download through the proxy failed (%v) but works directly", err)
 			}
+			return
+		}
+		if r.Download.Bytes < min(minDownload, int64(o.DownloadBytes)) {
+			r.unproven("only %d bytes arrived in %s; this network is too slow right now to prove a download with counters", r.Download.Bytes, downloadLimit)
 			return
 		}
 		v, lines = m.judge(p.GUID, w, bg, r.Download.Bytes, inBytes)

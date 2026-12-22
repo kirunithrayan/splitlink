@@ -3,6 +3,7 @@
 package netmgr
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -142,7 +143,7 @@ func (m *Manager) Start(target string) ([]Change, []string, error) {
 	if !ok || !t.Up {
 		return nil, nil, fmt.Errorf("network %s is not connected", target)
 	}
-	changes, notes, err := Plan(snap.Ifaces, target, m.Opts)
+	changes, notes, err := PlanFromOriginals(snap.Ifaces, m.pending, target, m.Opts)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -162,6 +163,38 @@ func (m *Manager) Start(target string) ([]Change, []string, error) {
 		return changes, notes, err
 	}
 	return changes, notes, nil
+}
+
+// Retarget makes another network the default during a session. It plans
+// from the saved original settings, so whatever was changed only for the
+// old default goes back to its original value. If the new target is not
+// connected or cannot be the default, nothing changes and the current
+// default stays. Without a session it is Start.
+func (m *Manager) Retarget(target string) ([]Change, []string, error) {
+	if m.sess == nil {
+		return m.Start(target)
+	}
+	snap, err := ReadFull()
+	if err != nil {
+		return nil, nil, err
+	}
+	m.rememberDDR(snap)
+	t, ok := snap.Find(target)
+	if !ok || !t.Up {
+		return nil, nil, fmt.Errorf("network %s is not connected; the default stays %s", target, m.sess.TargetAlias)
+	}
+	changes, notes, err := PlanFromOriginals(snap.Ifaces, m.sess.Saved, target, m.Opts)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w; the default stays %s", err, m.sess.TargetAlias)
+	}
+	prev, prevAlias := m.sess.Target, m.sess.TargetAlias
+	m.sess.Target, m.sess.TargetAlias = target, t.Alias
+	if err := WriteSession(m.Dir, m.sess); err != nil {
+		m.sess.Target, m.sess.TargetAlias = prev, prevAlias
+		return nil, nil, fmt.Errorf("could not save the session, nothing was changed: %w", err)
+	}
+	m.last = snap
+	return changes, notes, m.apply(snap, changes)
 }
 
 // apply saves originals for adapters not yet saved (write-ahead), then
@@ -225,7 +258,7 @@ func (m *Manager) Reconcile() ([]Change, error) {
 	}
 	m.reportEvents(m.last, snap)
 	m.last = snap
-	changes, _, err := Plan(snap.Ifaces, m.sess.Target, m.Opts)
+	changes, _, err := PlanFromOriginals(snap.Ifaces, m.sess.Saved, m.sess.Target, m.Opts)
 	if err != nil || len(changes) == 0 {
 		return nil, err
 	}
@@ -274,6 +307,27 @@ func (m *Manager) reportEvents(prev, cur *Snapshot) {
 		c4, _ := ca.SourceIPv4()
 		if p4 != c4 {
 			m.Logf("%s IPv4 address changed: %s -> %s (metrics are per interface, nothing to redo).", ca.Alias, p4, c4)
+		}
+	}
+}
+
+// Watch runs Reconcile every interval until ctx ends, logging what it
+// re-applies.
+func (m *Manager) Watch(ctx context.Context, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		applied, err := m.Reconcile()
+		if err != nil {
+			m.Logf("watch: %v", err)
+		}
+		for _, c := range applied {
+			m.Logf("re-applied %s", c.String())
 		}
 	}
 }

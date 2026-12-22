@@ -1,10 +1,11 @@
 //go:build windows
 
-package proxy
+package engine
 
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"net/netip"
 	"strings"
 	"testing"
@@ -66,63 +67,6 @@ func TestBindingFor(t *testing.T) {
 	a.IPv6IfIndex = 0
 	if BindingFor(a, "x").IfIndex6 != 11 {
 		t.Fatal("IPv6 ifIndex fallback")
-	}
-}
-
-func TestRefreshEvents(t *testing.T) {
-	var s Set
-	if err := s.Start([]Network{{GUID: "{W}", Name: "college"}, {GUID: "{E}", Name: "phone"}}, []netinfo.Adapter{wifi(), tether()}); err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	if ev := s.Refresh([]netinfo.Adapter{wifi(), tether()}); len(ev) != 0 {
-		t.Fatalf("no change gave events %v", ev)
-	}
-	// Phone unplugged.
-	ev := s.Refresh([]netinfo.Adapter{wifi()})
-	if len(ev) != 1 || !strings.Contains(ev[0], "phone disconnected") {
-		t.Fatalf("unplug events %v", ev)
-	}
-	if s.Proxies()[1].Server.Binding().Up {
-		t.Fatal("binding still up after unplug")
-	}
-	// Phone back with a new address.
-	a := tether()
-	a.IPv4.Addresses[0] = addr("10.14.231.200")
-	ev = s.Refresh([]netinfo.Adapter{wifi(), a})
-	if len(ev) != 1 || !strings.Contains(ev[0], "phone connected") || !strings.Contains(ev[0], "10.14.231.200") {
-		t.Fatalf("replug events %v", ev)
-	}
-	// WiFi gets a new DHCP lease.
-	w := wifi()
-	w.IPv4.Addresses[0] = addr("10.10.223.99")
-	ev = s.Refresh([]netinfo.Adapter{w, a})
-	if len(ev) != 1 || !strings.Contains(ev[0], "college addresses changed") {
-		t.Fatalf("IP change events %v", ev)
-	}
-	if got := s.Proxies()[0].Server.Binding().Src4.String(); got != "10.10.223.99" {
-		t.Fatalf("binding not updated: %s", got)
-	}
-}
-
-func TestStartFailsCleanlyOnBusyPort(t *testing.T) {
-	var a Set
-	if err := a.Start([]Network{{GUID: "{W}", Name: "college"}}, nil); err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
-	port := a.Proxies()[0].Addr.Port()
-	if PortFree(port) {
-		t.Fatal("PortFree true for a port in use")
-	}
-	var b Set
-	err := b.Start([]Network{{GUID: "{E}", Name: "phone", Port: 0}, {GUID: "{W}", Name: "college", Port: port}}, nil)
-	if err == nil {
-		b.Close()
-		t.Fatal("second listener on the same port accepted")
-	}
-	if len(b.Proxies()) != 0 {
-		t.Fatal("proxies left running after a failed Start")
 	}
 }
 
@@ -255,32 +199,32 @@ func TestJudge(t *testing.T) {
 	}
 }
 
-// TestLiveDNSUsesNetworkResolver resolves a name through each proxy (the
-// proxy looks it up with that network's own DNS servers, over that
-// network) and connects to it.
+// TestLiveDNSUsesNetworkResolver resolves a name through an app port on
+// each network (the proxy looks it up with that network's own DNS servers,
+// over that network) and connects to it.
 func TestLiveDNSUsesNetworkResolver(t *testing.T) {
 	nets, adapters := liveNetworks(t)
-	var s Set
-	for i := range nets {
-		nets[i].Port = 0
-	}
-	if err := s.Start(nets, adapters); err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	for _, p := range s.Proxies() {
+	eng := New()
+	eng.SetAdapters(adapters)
+	defer eng.Close()
+	for i, n := range nets {
+		id := fmt.Sprintf("dns-%d", i)
+		if err := eng.Add(App{ID: id, Name: n.Name, Route: Via(n.GUID)}); err != nil {
+			t.Fatal(err)
+		}
+		p := eng.proxy(id)
 		b := p.Server.Binding()
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		c, bound, err := socks.Dial(ctx, p.Addr, socks.Addr{Domain: "one.one.one.one", Port: 443})
 		cancel()
 		if err != nil {
-			t.Errorf("%s: connect by name: %v (DNS servers %v)", p.Name, err, b.DNS)
+			t.Errorf("%s: connect by name: %v (DNS servers %v)", n.Name, err, b.DNS)
 			continue
 		}
 		c.Close()
 		if bound.IP != b.Src4 && bound.IP != b.Src6 {
-			t.Errorf("%s: left from %v, not the network's address", p.Name, bound.IP)
+			t.Errorf("%s: left from %v, not the network's address", n.Name, bound.IP)
 		}
-		t.Logf("%s: one.one.one.one resolved with DNS %v, connected from %v", p.Name, b.DNS, bound.IP)
+		t.Logf("%s: one.one.one.one resolved with DNS %v, connected from %v", n.Name, b.DNS, bound.IP)
 	}
 }
