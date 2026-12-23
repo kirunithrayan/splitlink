@@ -171,6 +171,9 @@ func cmdApp(args []string) int {
 			fmt.Fprintln(os.Stderr, "usage: splitlink app add <name> <program.exe or full path> [--route <network|default|block>] [--on-down block|fallback]")
 			return 2
 		}
+		if err := refuseProtected(pos[0], pos[1]); err != nil {
+			return fail(err)
+		}
 		a, err := cfg.AddApp(pos[0], pos[1], engine.PortFree)
 		if err != nil {
 			return fail(err)
@@ -184,6 +187,7 @@ func cmdApp(args []string) int {
 		}
 		fmt.Printf("Added %s (%s) on port 127.0.0.1:%d, route %s.\n", a.Name, a.Match, a.Port, routeName(a.Route, cfg))
 		fmt.Println("The port is the app's for good; switching its network later never changes it.")
+		fmt.Println(detectionNote)
 	case "remove", "rm":
 		if len(pos) != 1 {
 			fmt.Fprintln(os.Stderr, "usage: splitlink app remove <name>")
@@ -233,9 +237,13 @@ func cmdEngine(args []string) int {
 	flags, _ := splitArgs(args, map[string]bool{"for": true})
 	fs := flag.NewFlagSet("engine", flag.ContinueOnError)
 	verbose := fs.Bool("verbose", false, "log every connection")
+	redir := fs.Bool("redirect", false, "send the apps' traffic to their ports (needs administrator rights)")
 	dur := fs.Duration("for", 0, "stop after this long")
 	if err := fs.Parse(flags); err != nil {
 		return 2
+	}
+	if *redir && !needAdmin("Redirecting apps") {
+		return 1
 	}
 	cfg := loadConfig()
 	if len(cfg.Apps) == 0 {
@@ -282,6 +290,16 @@ func cmdEngine(args []string) int {
 		}
 	}
 	defer eng.Close()
+	stopRedirect := func() {}
+	if *redir {
+		stop, err := startRedirect(cfg, logf)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			return 1
+		}
+		stopRedirect = stop
+		fmt.Println("An app that is already running keeps its open connections as they are; restart it to move everything.")
+	}
 	printApps(eng)
 	fmt.Println("Only programs on this PC can use these ports (127.0.0.1). Each app keeps its port on every route.")
 	fmt.Println(`Type "switch <app>[,<app>...] <network|default|block>", "ondown <app> block|fallback", "status" or "quit".`)
@@ -329,6 +347,7 @@ loop:
 		}
 	}
 	apps := eng.Apps()
+	stopRedirect() // before the ports close, so no app is sent to a closed port
 	eng.Close()
 	fmt.Printf("Stopped after %s. Totals:\n", time.Since(started).Round(time.Second))
 	for _, s := range apps {
@@ -343,11 +362,13 @@ loop:
 
 func printApps(eng *engine.Engine) {
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "APP\tPORT\tTRAFFIC GOES TO\tOPEN TCP/UDP\tDOWN/UP")
+	fmt.Fprintln(tw, "APP\tPORT\tTRAFFIC GOES TO\tOPEN TCP/UDP\tTCP DOWN/UP\tUDP DOWN/UP")
 	for _, s := range eng.Apps() {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%d/%d\t%s/%s\n", s.Name, s.Addr, s.Effective, s.TCP, s.UDP,
-			bytesHuman(float64(s.Stats.TCPDown.Load()+s.Stats.UDPDown.Load())),
-			bytesHuman(float64(s.Stats.TCPUp.Load()+s.Stats.UDPUp.Load())))
+		// Kept apart: a call is UDP, and one that receives nothing must
+		// not hide behind the app's TCP traffic.
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%d/%d\t%s/%s\t%s/%s\n", s.Name, s.Addr, s.Effective, s.TCP, s.UDP,
+			bytesHuman(float64(s.Stats.TCPDown.Load())), bytesHuman(float64(s.Stats.TCPUp.Load())),
+			bytesHuman(float64(s.Stats.UDPDown.Load())), bytesHuman(float64(s.Stats.UDPUp.Load())))
 	}
 	tw.Flush()
 }

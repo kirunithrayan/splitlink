@@ -44,8 +44,13 @@ through any connected network, and switches it live at any time. Go (module
 2. Proxy engine with one port per app and live switching, with automated tests
    for TCP, UDP and interface binding. DONE (2026-12-22; first built per
    network in 7bb3ad6, then reworked to per-app ports)
-3. Redirect any chosen app from the command line (ProxiFyre). Test a Discord
-   voice call.
+3. Redirect any chosen app from the command line (ProxiFyre). DONE
+   (2026-12-23) with one open point: `splitlink engine --redirect` is proven
+   with ordinary test programs. On a Discord call the voice session survived
+   two live switches and outgoing voice went over both networks, but almost no
+   incoming voice was measured (Discord's log showed nobody else in the call).
+   The user chose to skip a repeat. Do not claim incoming call audio works
+   until it is measured: watch `status`, UDP DOWN.
 4. Rules engine, protected apps and profiles.
 5. Windows service and named pipe, tested without the UI.
 6. Desktop app and tray.
@@ -74,4 +79,19 @@ Do not start the UI until Phase 3 is proven to work.
   wait for them to settle; Windows' automatic WiFi metric moves with link speed
   (30 to 45). Compare proxy and direct traffic interleaved or at the same
   moment, never back to back.
+- Redirector: ProxiFyre 2.11.0 with Windows Packet Filter 3.6.2.1, installed
+  separately by the user (`internal/redirect` writes its configuration, runs
+  its service and restores both). It reads its configuration only at start.
+  It accepts an app's connection before asking our port, so a refusal by the
+  proxy looks to the app like a connection that opened and broke: that is why
+  managed apps get IPv4 only. If it stops, managed apps go straight to the
+  default network until SplitLink restarts it (about 1.7 s measured); a
+  firewall block for that gap is still to do. If SplitLink itself dies, its
+  apps have no internet until `splitlink restore`.
+- Never use ProxiFyre's `includeChildren`: a managed launcher starts games.
+- A switch resets TCP connections and moves UDP sessions in place (new
+  outbound sockets, same session towards the app). Closing them instead
+  leaves ProxiFyre's dead session in place for seconds.
+- Redirect test: `go test -tags admin -run TestAdminRedirect ./cmd/splitlink/`
+  (elevated, about 65 s, needs both networks and no protected game running).
 - Live tests share adapter counters: never run two of them at the same time.

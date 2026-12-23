@@ -30,7 +30,9 @@ type Network struct {
 // its route, so switching never reloads the redirector.
 type App struct {
 	Name string `json:"name"`
-	// Match is the executable's file name ("discord.exe") or full path.
+	// Match is the executable's file name ("discord.exe") or full path. A
+	// path may have * and ? in its folder names, for programs whose folder
+	// changes with every update.
 	Match string `json:"match"`
 	Port  uint16 `json:"port"`
 	// Route is "default", "block" or a network's interface GUID.
@@ -177,6 +179,9 @@ func (c *Config) AddApp(name, match string, free func(uint16) bool) (*App, error
 	case !strings.HasSuffix(strings.ToLower(match), ".exe"):
 		return nil, fmt.Errorf("%q is not an .exe name or path", match)
 	}
+	if err := checkMatch(match); err != nil {
+		return nil, err
+	}
 	for _, a := range c.Apps {
 		if strings.EqualFold(a.Match, match) {
 			return nil, fmt.Errorf("%s is already managed as %q", match, a.Name)
@@ -193,6 +198,26 @@ func (c *Config) AddApp(name, match string, free func(uint16) bool) (*App, error
 	a := &App{Name: name, Match: match, Port: p, Route: "default"}
 	c.Apps[key] = a
 	return a, nil
+}
+
+// checkMatch keeps a rule to one program: a file name, or a full path whose
+// folder names may hold wildcards. Broader patterns could catch programs
+// that must not be redirected.
+func checkMatch(match string) error {
+	base := filepath.Base(match)
+	switch {
+	case strings.ContainsAny(match, `/"<>|`):
+		return fmt.Errorf("%q has characters a Windows path cannot have", match)
+	case strings.ContainsAny(base, "*?"):
+		return fmt.Errorf("%q: the program's file name cannot have wildcards, only its folders", match)
+	case strings.Contains(match, "**"):
+		return fmt.Errorf("%q: ** is not allowed; use one * per folder", match)
+	case base != match && !filepath.IsAbs(match):
+		return fmt.Errorf("%q: give the full path, starting with the drive", match)
+	case strings.EqualFold(base, "splitlink.exe") || strings.EqualFold(base, "proxifyre.exe"):
+		return fmt.Errorf("%s is part of SplitLink's own routing and cannot be managed", base)
+	}
+	return nil
 }
 
 // App finds a managed app by name (case-insensitive).

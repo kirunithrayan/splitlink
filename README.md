@@ -8,9 +8,9 @@ them while they're running.
 I'm building it because I wanted to use both connections at once and decide for
 myself which app gets which.
 
-**It isn't finished yet.** Right now it's a command-line tool, and it only works
-with programs that have their own SOCKS5 proxy setting. It can't take a normal
-app like Discord and move it for you. That's the next thing I'm working on.
+**It isn't finished yet.** Right now it's a command-line tool. It can move
+normal apps that know nothing about proxies, but there's no window, no tray icon
+and no installer.
 
 ## Where it's at
 
@@ -20,13 +20,20 @@ Working:
 - changes which network Windows uses by default, and puts your settings back
   afterwards
 - gives each app its own local proxy port, for both TCP and UDP
-- moves one app to another network without touching the others
+- moves one app to another network without touching the others, whether or not
+  the app has a proxy setting
+- refuses games it recognises as having anti-cheat
 
 Still to come:
 
-- moving any app automatically, with no proxy setting needed
-- profiles, and a list of games it should never touch because of anti-cheat
+- profiles, and a protected list you can edit yourself
+- running in the background as a Windows service
 - a proper desktop app with a tray icon and an installer
+
+I tried it on a Discord call. The call stayed connected when I switched networks
+twice, and Discord was back within about three seconds each time. My own voice
+went out on both networks, but hardly any sound came in during that test, so I
+haven't confirmed that you'd keep hearing the other person.
 
 I've only tested it on my own Windows 11 PC, with WiFi and a phone plugged in
 over USB. If you try it on something else, open an issue and tell me how it
@@ -55,6 +62,19 @@ down the old setting so you can undo it later.
 .\bin\splitlink.exe setup
 ```
 
+To move normal apps you also need two free programs from the same author. I
+don't include them, so get them from their own pages and install them in this
+order:
+
+1. [Windows Packet Filter](https://github.com/wiresock/ndisapi/releases/tag/v3.6.2),
+   a network driver: `Windows.Packet.Filter.3.6.2.1.x64.msi`
+2. [ProxiFyre](https://github.com/wiresock/proxifyre/releases/tag/v2.11.0),
+   which uses it: `ProxiFyre-2.11.0-win-x64.msi`
+
+Those are the versions I tested. The driver is free for personal use. Its
+installer also adds the author's certificate to Windows' trusted publishers, and
+uninstalling it doesn't take that out again.
+
 ## Picking a network for an app
 
 First, see what your networks are called:
@@ -70,18 +90,21 @@ already on your PC and easy to test with:
 .\bin\splitlink.exe app add Curl curl.exe --route WiFi
 ```
 
-It gets its own port, and that port never changes. Now start the engine and
-leave the window open (you don't need to be administrator for this):
+Some apps, like Discord, change folder with every update. Give those the full
+path with a `*` in the part that changes, for example
+`"C:\Users\*\AppData\Local\Discord\app-*\Discord.exe"`.
+
+Now open a terminal **as administrator**, start the engine and leave the window
+open:
 
 ```powershell
-.\bin\splitlink.exe engine
+.\bin\splitlink.exe engine --redirect
 ```
 
-Point the app's SOCKS5 setting at the port it shows you. With `curl`, open a
-second window and run:
+Open a second window and run:
 
 ```powershell
-curl.exe -x socks5h://127.0.0.1:10801 https://1.1.1.1/cdn-cgi/trace
+curl.exe https://1.1.1.1/cdn-cgi/trace
 ```
 
 Look for the `ip=` line. That's the public address of the network you picked.
@@ -95,7 +118,15 @@ switch Curl default
 switch Curl block
 ```
 
-Only that app gets disconnected and reconnected. Everything else carries on.
+Only that app is touched. Everything else carries on. SplitLink also tells you
+how long the app took to start receiving again.
+
+If an app was already open when you started the engine, restart it. Until then it
+keeps its old connections.
+
+Don't want the driver? Leave out `--redirect` and you don't need administrator
+rights either, but then you have to point the app's own SOCKS5 setting at the
+port the engine shows.
 
 If an app's network goes down, the app is blocked until it comes back, so it
 never quietly ends up on the wrong one. If you'd rather it used the default
@@ -125,7 +156,7 @@ this:
 | `diag` | See adapters and routes. Add `--probe` for ping and loss. |
 | `network` | List networks, or name one: `network name <network> <nickname>` |
 | `app` | List your apps, or use `app add`, `app route` and `app remove` |
-| `engine` | Run the ports and switch apps live |
+| `engine` | Run the ports and switch apps live. Add `--redirect` to move normal apps (administrator) |
 | `check` | Prove that each network really carries its own traffic |
 | `default set` | Change the default network until you stop it (administrator) |
 | `restore` | Put settings back after a crash (administrator) |
@@ -137,12 +168,28 @@ each network, so on mobile data you may want `check --download 0`.
 
 ## Things to know before you use it
 
-**Don't add games that use anti-cheat.** SplitLink should never touch them, but
-it can't spot them for you yet, so that part is up to you.
+**Don't add games that use anti-cheat.** SplitLink refuses the ones it
+recognises, by name or by the anti-cheat files next to them, but it won't catch
+every game. Protected games always stay on your default network.
 
-**DNS can still use your default network.** If an app hands the name to
-SplitLink, it's looked up on the network you picked. If the app asks Windows
-instead, the lookup may go out through the default one.
+**The driver sees all your traffic while redirecting is on.** That includes
+games, even though SplitLink leaves them alone. I found nothing saying
+anti-cheats mind, and nothing saying they don't. If you'd rather not risk it,
+stop the engine before you play.
+
+**Managed apps only use IPv4.** On a network without IPv6 their connections
+would open and then break, so SplitLink turns IPv6 off for them everywhere.
+
+**Your local network isn't redirected.** Printers and other devices at home stay
+reachable, even for an app you've blocked.
+
+**There's a short gap if ProxiFyre crashes.** SplitLink warns you and restarts
+it, which took under two seconds here, but until then your apps use the default
+network.
+
+**DNS usually uses your default network.** Most apps ask Windows to look names
+up, and Windows sends that through the default one. The connection itself still
+goes where you picked.
 
 **Switching cuts the app's connections.** Most apps should reconnect by
 themselves, but a download or a call has to be able to pick itself back up.
@@ -156,7 +203,8 @@ and leaves it there.
 you plug your phone in, run `setup` as administrator.
 
 **An app has no internet.** Check that the engine window is still open, then
-type `status` in it.
+type `status` in it. If the engine crashed, its apps stay offline on purpose so
+they don't end up on the wrong network. Run `restore` as administrator.
 
 **Your internet is acting up after a crash.** Run `restore` as administrator.
 
@@ -168,9 +216,12 @@ without SplitLink too.
 
 ## Removing it
 
-There's no installer, so there isn't much to remove. Run `restore` and then
-`setup --undo` as administrator, and delete the folder. Your settings live in
-`bin\data`, so they go with it.
+Type `quit` in the engine window. Then run `restore` and `setup --undo` as
+administrator, and delete the folder. Your settings live in `bin\data`, so they
+go with it.
+
+If you installed ProxiFyre and Windows Packet Filter, remove them in Windows
+Settings under **Apps > Installed apps**, ProxiFyre first.
 
 ## Working on the code
 

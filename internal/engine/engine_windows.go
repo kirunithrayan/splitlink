@@ -25,6 +25,8 @@ const (
 	EventNetworkBack    EventKind = "network-back"    // it returned
 	EventAddressChanged EventKind = "address-changed" // its network got a new address
 	EventDefaultChanged EventKind = "default-changed" // apps on the default were moved
+	EventReconnected    EventKind = "reconnected"     // a switched app receives data again
+	EventNotReconnected EventKind = "not-reconnected" // a switched app received nothing
 )
 
 // Event is something the user should hear about. Network drops and
@@ -49,10 +51,12 @@ type Status struct {
 
 // SwitchResult reports one switch.
 type SwitchResult struct {
-	From, To             Route
-	Unchanged            bool // already on that route: nothing was closed
-	ClosedTCP, ClosedUDP int
-	Effective            string
+	From, To  Route
+	Unchanged bool // already on that route: nothing was closed
+	// TCP connections closed, and UDP sessions moved (closed too if the
+	// new route blocks the app).
+	TCP, UDP  int
+	Effective string
 }
 
 // Engine owns the app ports and the live route map.
@@ -75,6 +79,8 @@ type Engine struct {
 	// Used only by Run's goroutine (and tests).
 	readDefault func() defaultNet
 	lastDefault defaultNet
+
+	reconnectWait time.Duration // tests shorten it
 }
 
 type appState struct {
@@ -82,6 +88,7 @@ type appState struct {
 	srv  *socks.Server
 	addr netip.AddrPort
 	bind socks.Binding
+	gen  int // counts switches
 }
 
 // New returns an empty engine.
@@ -92,7 +99,8 @@ func New() *Engine {
 		adapters: map[string]netinfo.Adapter{},
 		known:    map[string]string{},
 
-		readDefault: readDefault,
+		readDefault:   readDefault,
+		reconnectWait: reconnectWait,
 	}
 }
 
@@ -276,8 +284,9 @@ func (e *Engine) Remove(id string) error {
 }
 
 // Switch moves an app to a new route at once: the map changes atomically,
-// then only that app's TCP and UDP sessions are closed so it reconnects
-// through the new route. Other apps are not touched. If the target
+// then only that app's TCP connections are closed, so it reconnects
+// through the new route, and its UDP sessions move there (see
+// socks.Server.Switch). Other apps are not touched. If the target
 // network is not connected, nothing changes and ErrNetworkDown is
 // returned. Saving the rule is the caller's job.
 func (e *Engine) Switch(id string, to Route) (SwitchResult, error) {
@@ -302,13 +311,17 @@ func (e *Engine) Switch(id string, to Route) (SwitchResult, error) {
 	}
 	a.Route = to
 	a.bind = e.bindingFor(a)
-	res.ClosedTCP, res.ClosedUDP = a.srv.Switch(a.bind)
+	res.TCP, res.UDP = a.srv.Switch(a.bind)
 	res.Effective = Effective(a.bind)
-	text := fmt.Sprintf("%s moved to %s (%d TCP and %d UDP sessions closed so it reconnects)", a.Name, res.Effective, res.ClosedTCP, res.ClosedUDP)
+	text := fmt.Sprintf("%s moved to %s (%s)", a.Name, res.Effective, moved(res.TCP, res.UDP))
 	if to.Kind == RouteBlock {
-		text = fmt.Sprintf("%s is now blocked by its rule (%d TCP and %d UDP sessions closed)", a.Name, res.ClosedTCP, res.ClosedUDP)
+		text = fmt.Sprintf("%s is now blocked by its rule (TCP connections closed: %d, UDP sessions closed: %d)", a.Name, res.TCP, res.UDP)
 	}
 	ev := Event{Time: time.Now(), Kind: EventSwitched, AppID: a.ID, App: a.Name, Text: text}
+	a.gen++
+	if to.Kind != RouteBlock {
+		e.watchReconnect(a, res.TCP > 0, res.UDP > 0, res.Effective, e.reconnectWait)
+	}
 	e.mu.Unlock()
 	e.emit([]Event{ev})
 	return res, nil
@@ -353,9 +366,13 @@ func (e *Engine) SetOnDrop(id string, d OnDrop) error {
 	return nil
 }
 
-// DefaultChanged closes the sessions of every app that uses the default
-// network (by its route or by a fallback), so they reconnect through the
-// new default at once. Call it after the default network changes. Apps
+// moved words what a switch did to an app's sessions.
+func moved(tcp, udp int) string {
+	return fmt.Sprintf("TCP connections closed so they reconnect: %d, UDP sessions moved: %d", tcp, udp)
+}
+
+// DefaultChanged moves the sessions of every app that uses the default
+// network (by its route or by a fallback) to the new default at once. Call it after the default network changes. Apps
 // without a rule are not SplitLink's: they keep their connections until
 // they reconnect by themselves.
 func (e *Engine) DefaultChanged() int {
@@ -367,10 +384,10 @@ func (e *Engine) DefaultChanged() int {
 		if a.bind.Mode != socks.ModeDefault {
 			continue
 		}
-		tcp, udp := a.srv.CloseSessions()
+		tcp, udp := a.srv.Switch(a.bind)
 		n++
 		evs = append(evs, Event{Time: time.Now(), Kind: EventDefaultChanged, AppID: a.ID, App: a.Name,
-			Text: fmt.Sprintf("%s follows the new default network (%d TCP and %d UDP sessions closed)", a.Name, tcp, udp)})
+			Text: fmt.Sprintf("%s follows the new default network (%s)", a.Name, moved(tcp, udp))})
 	}
 	e.mu.Unlock()
 	e.emit(evs)

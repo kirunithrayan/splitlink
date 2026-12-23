@@ -80,8 +80,29 @@ func closedSoon(c net.Conn) bool {
 	return err != nil && !(errors.As(err, &ne) && ne.Timeout())
 }
 
+// wasReset is closedSoon, and the close was a reset rather than a normal
+// end of data.
+func wasReset(c net.Conn) bool {
+	c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, err := c.Read(make([]byte, 1))
+	return errors.Is(err, windows.WSAECONNRESET)
+}
+
+// udpSource sends one datagram and returns the address the echo server saw
+// it come from.
+func udpSource(t *testing.T, u *UDPAssociation, e *udpEchoServer) netip.Addr {
+	t.Helper()
+	u.WriteTo([]byte("hi"), AddrFrom(e.addr()))
+	u.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, _, err := u.ReadFrom(make([]byte, 100)); err != nil {
+		t.Fatal(err)
+	}
+	f := e.senders()
+	return f[len(f)-1].Addr()
+}
+
 func TestSwitchMovesOnlyThatApp(t *testing.T) {
-	echo := sourceEcho(t)
+	echo, ue := sourceEcho(t), udpEcho(t)
 	appX := startServer(t, netA())
 	appY := startServer(t, netA())
 	appX.Label, appY.Label = "X", "Y"
@@ -96,19 +117,23 @@ func TestSwitchMovesOnlyThatApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ux.Close()
+	if got := udpSource(t, ux, ue); got != lo4 {
+		t.Fatalf("app X's UDP on A came from %s", got)
+	}
 	y1, _ := dialSource(t, appY, echo)
 	defer y1.Close()
 	waitFor(t, func() bool { tcp, udp := appX.Sessions(); return tcp == 1 && udp == 1 })
 
 	tcp, udp := appX.Switch(netB())
 	if tcp != 1 || udp != 1 {
-		t.Fatalf("Switch closed %d TCP and %d UDP sessions, want 1 and 1", tcp, udp)
+		t.Fatalf("Switch reported %d TCP and %d UDP sessions, want 1 and 1", tcp, udp)
 	}
-	if !closedSoon(x1) {
-		t.Fatal("app X's TCP session survived the switch")
+	if !wasReset(x1) {
+		t.Fatal("app X's TCP session was not reset by the switch")
 	}
-	if !closedSoon(ux.ctrl) {
-		t.Fatal("app X's UDP association survived the switch")
+	// The same UDP association carries on, now from network B.
+	if got := udpSource(t, ux, ue); got != lo2 {
+		t.Fatalf("app X's UDP came from %s after the switch, want 127.0.0.2", got)
 	}
 	// App Y is untouched: same connection still echoes.
 	roundTrip(t, y1, "Y still here")
@@ -129,6 +154,55 @@ func TestSwitchMovesOnlyThatApp(t *testing.T) {
 		t.Fatalf("after switching back app X came from %s", src)
 	}
 	roundTrip(t, y1, "Y never dropped")
+
+	// A route that carries nothing ends the association, with a reset so a
+	// redirector drops it at once.
+	if got := udpSource(t, ux, ue); got != lo4 {
+		t.Fatalf("app X's UDP came from %s after switching back", got)
+	}
+	appX.Switch(Binding{Mode: ModeBlock, Name: "blocked"})
+	if !wasReset(ux.ctrl) {
+		t.Fatal("blocked app kept its UDP association")
+	}
+}
+
+// TestSwitchDropsLateUDPReplies: an answer that the old network delivers
+// after the switch must not reach the app.
+func TestSwitchDropsLateUDPReplies(t *testing.T) {
+	remote, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer remote.Close()
+	s := startServer(t, netA())
+	u, err := Associate(ctx5(t), s.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer u.Close()
+	dst := AddrFrom(remote.LocalAddr().(*net.UDPAddr).AddrPort())
+	buf := make([]byte, 100)
+	remote.SetReadDeadline(time.Now().Add(3 * time.Second))
+	u.WriteTo([]byte("before"), dst)
+	_, old, err := remote.ReadFromUDPAddrPort(buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Switch(netB())
+	remote.WriteToUDPAddrPort([]byte("late"), old)
+	u.WriteTo([]byte("after"), dst)
+	n, now, err := remote.ReadFromUDPAddrPort(buf)
+	for err != nil && isConnReset(err) { // the late answer found the old socket closed
+		n, now, err = remote.ReadFromUDPAddrPort(buf)
+	}
+	if err != nil || string(buf[:n]) != "after" || now.Addr() != lo2 {
+		t.Fatalf("after the switch the server got %q from %s (%v)", buf[:n], now, err)
+	}
+	remote.WriteToUDPAddrPort([]byte("fresh"), now)
+	u.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if n, _, err := u.ReadFrom(buf); err != nil || string(buf[:n]) != "fresh" {
+		t.Fatalf("the app received %q (%v), want only the new network's answer", buf[:n], err)
+	}
 }
 
 func TestSwitchUDPMovesNetwork(t *testing.T) {
@@ -199,6 +273,15 @@ func TestDownNetworkExplainsWhy(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("the refusal was not logged")
 	}
+	// An app that keeps trying does not fill the log.
+	for range 20 {
+		Dial(ctx5(t), s.Addr(), Addr{IP: lo4, Port: 9})
+	}
+	select {
+	case l := <-logged:
+		t.Fatalf("logged again at once: %q", l)
+	case <-time.After(100 * time.Millisecond):
+	}
 }
 
 var procHandleCount = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetProcessHandleCount")
@@ -242,10 +325,13 @@ func TestFiftySwitchesNoLeaks(t *testing.T) {
 			}
 			tcp, udp := s.Switch(nets[i%2])
 			if tcp != 1 || udp != 1 {
-				t.Fatalf("%s switch %d closed %d TCP / %d UDP sessions", name, i, tcp, udp)
+				t.Fatalf("%s switch %d reported %d TCP / %d UDP sessions", name, i, tcp, udp)
 			}
-			if !closedSoon(c) || !closedSoon(u.ctrl) {
-				t.Fatalf("%s switch %d left a session open", name, i)
+			if !closedSoon(c) {
+				t.Fatalf("%s switch %d left the TCP session open", name, i)
+			}
+			if got := udpSource(t, u, e); got.String() != want[i%2] {
+				t.Fatalf("%s switch %d: UDP came from %s, want %s", name, i, got, want[i%2])
 			}
 			c.Close()
 			u.Close()
@@ -357,5 +443,17 @@ func TestHalfClosedStreamKeepsGoing(t *testing.T) {
 	}
 	if got < 10 {
 		t.Fatalf("only %d bytes in 1.2s", got)
+	}
+}
+
+// TestNoSocketWithoutAnAddress: a datagram checked just before a switch must
+// not open a socket the new network has no address for; Windows would send
+// it over any network.
+func TestNoSocketWithoutAnAddress(t *testing.T) {
+	b := netB() // IPv4 only
+	a := &association{s: NewServer(b), b: &b}
+	if c, err := a.outFor(netip.MustParseAddr("2001:db8::1")); err == nil {
+		c.Close()
+		t.Fatalf("opened %s for IPv6 on a network without it", c.LocalAddr())
 	}
 }

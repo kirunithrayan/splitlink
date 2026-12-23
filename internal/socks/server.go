@@ -73,6 +73,11 @@ func (b Binding) Has6() bool {
 	return b.Up && b.Src6.IsValid()
 }
 
+// carries reports whether sessions can use this binding at all.
+func (b *Binding) carries() bool {
+	return b.Mode == ModeDefault || b.Mode == ModeNetwork && b.Up
+}
+
 func (b Binding) has(ip netip.Addr) bool {
 	if ip.Is4() {
 		return b.Has4()
@@ -96,7 +101,8 @@ const (
 	kindPending connKind = iota // client connection still in the handshake
 	kindTCP                     // client side of a CONNECT session
 	kindUDP                     // control connection of a UDP association
-	kindAux                     // outbound sockets, UDP relay sockets
+	kindAux                     // outbound sockets
+	kindRelay                   // client-facing sockets of UDP associations
 )
 
 // Server is one SOCKS5 listener. SplitLink runs one per managed app; its
@@ -122,13 +128,16 @@ type Server struct {
 	ln      net.Listener
 	mu      sync.Mutex
 	conns   map[io.Closer]connKind
-	closed  bool
-	wg      sync.WaitGroup
+	assocs  map[*association]struct{}
+	// refusals is what refused has logged lately, by reason.
+	refusals map[string]*refusal
+	closed   bool
+	wg       sync.WaitGroup
 }
 
 // NewServer returns a server for the given binding.
 func NewServer(b Binding) *Server {
-	s := &Server{conns: map[io.Closer]connKind{}, Logf: func(string, ...any) {}}
+	s := &Server{conns: map[io.Closer]connKind{}, assocs: map[*association]struct{}{}, Logf: func(string, ...any) {}}
 	s.binding.Store(&b)
 	return s
 }
@@ -138,33 +147,65 @@ func NewServer(b Binding) *Server {
 // app (a new DNS server list).
 func (s *Server) SetBinding(b Binding) { s.binding.Store(&b) }
 
-// Switch replaces the binding and then closes every existing session, so
-// the app reconnects through the new route. The listener stays open. It
-// returns how many TCP and UDP sessions were closed.
+// Switch replaces the binding and takes every session off the old route.
+// The listener stays open. It returns how many TCP and UDP sessions there
+// were.
 //
-// A session that is still being set up when Switch runs is closed too: its
+// TCP connections cannot change address, so they are reset and the app
+// reconnects through the new route. A UDP association stays open towards
+// the app while its outbound sockets are replaced: the app's next datagram
+// leaves through the new network. Closing it instead would only add
+// silence, because a redirector hides the SOCKS5 session from the app and
+// takes seconds to notice that it ended. If the new route carries nothing
+// (blocked, or its network is down), associations are closed too.
+//
+// A session that is still being set up when Switch runs is not missed: its
 // client connection is tracked from the moment it is accepted, before the
-// binding is read.
+// binding is read, and an association reads the binding again when it
+// registers.
 func (s *Server) Switch(b Binding) (tcp, udp int) {
 	s.binding.Store(&b)
-	return s.CloseSessions()
-}
-
-// CloseSessions closes every session (TCP connections, UDP associations,
-// handshakes in progress) but keeps the listener open.
-func (s *Server) CloseSessions() (tcp, udp int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for c, k := range s.conns {
+	move := b.carries()
+	for _, k := range s.conns {
 		switch k {
 		case kindTCP:
 			tcp++
 		case kindUDP:
 			udp++
 		}
-		c.Close()
+	}
+	s.abortAll(func(k connKind) bool { return move && (k == kindUDP || k == kindRelay) })
+	if move {
+		for a := range s.assocs {
+			a.rebind(&b)
+		}
 	}
 	return tcp, udp
+}
+
+// abortAll resets every connection keep does not want, the apps' side
+// first: if an outbound socket went first, its relay could end the app's
+// side normally before the reset. The caller holds s.mu.
+func (s *Server) abortAll(keep func(connKind) bool) {
+	for _, outbound := range []bool{false, true} {
+		for c, k := range s.conns {
+			if (k == kindAux) == outbound && !keep(k) {
+				abort(c)
+			}
+		}
+	}
+}
+
+// abort closes a connection with a reset, not a normal end: the app must
+// not take a cut connection for a finished one, and a redirector drops a
+// session that was reset at once but waits seconds after a normal close.
+func abort(c io.Closer) {
+	if t, ok := c.(*net.TCPConn); ok {
+		t.SetLinger(0)
+	}
+	c.Close()
 }
 
 // Sessions returns how many TCP and UDP sessions are open now.
@@ -251,9 +292,7 @@ func (s *Server) Serve() error {
 func (s *Server) Close() error {
 	s.mu.Lock()
 	s.closed = true
-	for c := range s.conns {
-		c.Close()
-	}
+	s.abortAll(func(connKind) bool { return false })
 	s.mu.Unlock()
 	var err error
 	if s.ln != nil {
@@ -304,6 +343,42 @@ func (s *Server) vlog(format string, a ...any) {
 	}
 }
 
+// refused logs that a rule or a missing network stopped an app. Apps retry
+// many times a second, so the same reason is logged once per refusalEvery,
+// with a count of the attempts in between.
+func (s *Server) refused(b *Binding, proto, why string) {
+	key := proto + why
+	s.mu.Lock()
+	if s.refusals == nil {
+		s.refusals = map[string]*refusal{}
+	}
+	r := s.refusals[key]
+	if r == nil {
+		r = &refusal{}
+		s.refusals[key] = r
+	}
+	if time.Since(r.logged) < refusalEvery {
+		r.more++
+		s.mu.Unlock()
+		return
+	}
+	more := r.more
+	*r = refusal{logged: time.Now()}
+	s.mu.Unlock()
+	if more > 0 {
+		s.Logf("%s %s refused: %s (%d more attempts since the last message)", s.prefix(b), proto, why, more)
+		return
+	}
+	s.Logf("%s %s refused: %s", s.prefix(b), proto, why)
+}
+
+const refusalEvery = 30 * time.Second
+
+type refusal struct {
+	logged time.Time
+	more   int
+}
+
 func (s *Server) handle(c net.Conn) {
 	c.SetDeadline(time.Now().Add(15 * time.Second))
 	methods, err := ReadGreeting(c)
@@ -348,10 +423,14 @@ func (s *Server) connect(c net.Conn, target Addr) {
 	}
 	switch {
 	case b.Mode == ModeBlock:
-		fail(RepNotAllowed, orWhy(b.Why, "blocked by its rule"))
+		s.Stats.TCPFailed.Add(1)
+		WriteReply(c, RepNotAllowed, Addr{})
+		s.refused(b, "TCP", orWhy(b.Why, "blocked by its rule"))
 		return
 	case b.Mode == ModeNetwork && !b.Up:
-		fail(RepNetworkUnreachable, orWhy(b.Why, b.Name+" is not connected"))
+		s.Stats.TCPFailed.Add(1)
+		WriteReply(c, RepNetworkUnreachable, Addr{})
+		s.refused(b, "TCP", orWhy(b.Why, b.Name+" is not connected"))
 		return
 	}
 
@@ -559,11 +638,11 @@ func (s *Server) udpAssociate(c net.Conn, req Addr) {
 	switch {
 	case b.Mode == ModeBlock:
 		WriteReply(c, RepNotAllowed, Addr{})
-		s.Logf("%s UDP ASSOCIATE refused: %s", s.prefix(b), orWhy(b.Why, "blocked by its rule"))
+		s.refused(b, "UDP", orWhy(b.Why, "blocked by its rule"))
 		return
 	case b.Mode == ModeNetwork && !b.Up:
 		WriteReply(c, RepNetworkUnreachable, Addr{})
-		s.Logf("%s UDP ASSOCIATE refused: %s", s.prefix(b), orWhy(b.Why, b.Name+" is not connected"))
+		s.refused(b, "UDP", orWhy(b.Why, b.Name+" is not connected"))
 		return
 	}
 	clientIP := c.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
@@ -572,17 +651,18 @@ func (s *Server) udpAssociate(c net.Conn, req Addr) {
 		WriteReply(c, RepGeneralFailure, Addr{})
 		return
 	}
-	if !s.track(relayConn, kindAux) {
+	if !s.track(relayConn, kindRelay) {
 		relayConn.Close()
 		return
 	}
 	defer s.untrack(relayConn)
-	if !s.mark(c, kindUDP) {
-		relayConn.Close()
-		return
-	}
 
-	a := &association{s: s, b: b, relay: relayConn, clientIP: clientIP, cache: map[string]dnsEntry{}}
+	a := &association{s: s, relay: relayConn, clientIP: clientIP, cache: map[string]dnsEntry{}}
+	if b = s.register(a, c); b == nil {
+		relayConn.Close()
+		return // switched to a route that carries nothing, or closed
+	}
+	defer s.unregister(a)
 	if req.Domain == "" && req.IP.IsValid() && !req.IP.IsUnspecified() && req.Port != 0 {
 		a.fixedClient = netip.AddrPortFrom(req.IP, req.Port)
 	}
@@ -609,6 +689,28 @@ func (s *Server) udpAssociate(c net.Conn, req Addr) {
 	s.vlog("%s UDP ASSOCIATE %s closed", s.prefix(b), bound)
 }
 
+// register makes c the control connection of a and gives a the current
+// binding, which may have changed since the request was read. From here on
+// Switch moves the association. It returns nil if the session must end.
+func (s *Server) register(a *association, c net.Conn) *Binding {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b := s.binding.Load()
+	if _, ok := s.conns[c]; !ok || s.closed || !b.carries() {
+		return nil
+	}
+	s.conns[c] = kindUDP
+	s.assocs[a] = struct{}{}
+	a.b = b
+	return b
+}
+
+func (s *Server) unregister(a *association) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.assocs, a)
+}
+
 type dnsEntry struct {
 	ips []netip.Addr
 	exp time.Time
@@ -616,12 +718,12 @@ type dnsEntry struct {
 
 type association struct {
 	s           *Server
-	b           *Binding
 	relay       *net.UDPConn
 	clientIP    netip.Addr
 	fixedClient netip.AddrPort
 
 	mu     sync.Mutex
+	b      *Binding       // replaced by rebind
 	client netip.AddrPort // learned from the first datagram
 	out4   *net.UDPConn
 	out6   *net.UDPConn
@@ -656,6 +758,33 @@ func (a *association) allow(ip netip.Addr) {
 			}
 		}
 	}
+}
+
+// rebind moves the association to another network. Its outbound sockets are
+// closed, so nothing can arrive from the old network any more, and new ones
+// open with the next datagram. Addresses looked up through the old network
+// are forgotten.
+func (a *association) rebind(b *Binding) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.b = b
+	if a.out4 != nil {
+		a.out4.Close()
+		a.out4 = nil
+	}
+	if a.out6 != nil {
+		a.out6.Close()
+		a.out6 = nil
+	}
+	a.allowed = nil
+	a.cache = map[string]dnsEntry{}
+	a.warned6 = false
+}
+
+func (a *association) binding() *Binding {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.b
 }
 
 func (a *association) close() {
@@ -731,8 +860,9 @@ func (a *association) acceptClient(from netip.AddrPort) bool {
 }
 
 func (a *association) destination(dst Addr) (netip.Addr, bool) {
+	b := a.binding()
 	if dst.Domain == "" {
-		if !a.b.has(dst.IP) {
+		if !b.has(dst.IP) {
 			a.warnFamily(dst.IP)
 			return netip.Addr{}, false
 		}
@@ -743,15 +873,21 @@ func (a *association) destination(dst Addr) (netip.Addr, bool) {
 	a.mu.Unlock()
 	if !ok || time.Now().After(e.exp) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		ips, err := a.s.resolve(ctx, dst.Domain, a.b)
+		ips, err := a.s.resolve(ctx, dst.Domain, b)
 		cancel()
 		if err != nil {
 			return netip.Addr{}, false
 		}
-		e = dnsEntry{ips: orderCandidates(ips, a.b), exp: time.Now().Add(60 * time.Second)}
+		e = dnsEntry{ips: orderCandidates(ips, b), exp: time.Now().Add(60 * time.Second)}
 		a.mu.Lock()
-		a.cache[dst.Domain] = e
+		moved := a.b != b
+		if !moved {
+			a.cache[dst.Domain] = e
+		}
 		a.mu.Unlock()
+		if moved {
+			return netip.Addr{}, false // answered by the old network
+		}
 	}
 	if len(e.ips) == 0 {
 		return netip.Addr{}, false
@@ -777,6 +913,11 @@ func (a *association) outFor(ip netip.Addr) (*net.UDPConn, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.closed {
+		return nil, net.ErrClosed
+	}
+	if !a.b.has(ip) {
+		// Moved since destination checked: without an address to bind to,
+		// the socket would use whatever network Windows picks.
 		return nil, net.ErrClosed
 	}
 	slot, network, src, idx := &a.out4, "udp4", a.b.Src4, a.b.IfIndex4
@@ -811,6 +952,10 @@ func (a *association) remoteLoop(c *net.UDPConn) {
 		}
 		from = netip.AddrPortFrom(from.Addr().Unmap(), from.Port())
 		a.mu.Lock()
+		if c != a.out4 && c != a.out6 {
+			a.mu.Unlock()
+			return // the association moved to another network meanwhile
+		}
 		t, ok := a.allowed[from.Addr()]
 		ok = ok && time.Since(t) < allowIdle
 		client := a.client

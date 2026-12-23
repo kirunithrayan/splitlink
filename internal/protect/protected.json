@@ -1,0 +1,36 @@
+{
+  "programs": [
+    "RocketLeague.exe", "RocketLeague_EAC.exe",
+    "FortniteClient-Win64-Shipping.exe",
+    "VALORANT.exe", "VALORANT-Win64-Shipping.exe", "League of Legends.exe",
+    "r5apex.exe", "r5apex_dx12.exe",
+    "cs2.exe", "TslGame.exe", "RainbowSix.exe", "EscapeFromTarkov.exe",
+    "RustClient.exe", "DeadByDaylight-Win64-Shipping.exe",
+    "destiny2.exe", "cod.exe", "GTA5.exe", "GTA5_Enhanced.exe",
+    "GenshinImpact.exe", "Overwatch.exe"
+  ],
+  "antiCheatFiles": {
+    "easyanticheat": "Easy Anti-Cheat",
+    "start_protected_game": "Easy Anti-Cheat",
+    "battleye": "BattlEye",
+    "beservice": "BattlEye",
+    "beclient": "BattlEye",
+    "riot vanguard": "Riot Vanguard",
+    "vgk.sys": "Riot Vanguard",
+    "faceit": "FACEIT Anti-Cheat",
+    "eaanticheat": "EA AntiCheat",
+    "gameguard": "nProtect GameGuard",
+    "xigncode": "XIGNCODE3",
+    "anticheatexpert": "Anti-Cheat Expert",
+    "mhyprot": "miHoYo Protect"
+  },
+  "antiCheatProcesses": {
+    "easyanticheat.exe": "Easy Anti-Cheat",
+    "easyanticheat_eos.exe": "Easy Anti-Cheat",
+    "beservice.exe": "BattlEye",
+    "beservice_x64.exe": "BattlEye",
+    "vgc.exe": "Riot Vanguard",
+    "faceitservice.exe": "FACEIT Anti-Cheat",
+    "eaanticheat.gameservice.exe": "EA AntiCheat"
+  }
+}

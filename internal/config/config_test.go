@@ -52,6 +52,16 @@ func TestAppPortsAndRules(t *testing.T) {
 	if _, err := c.AddApp("Discord 2", "DISCORD.EXE", nil); err == nil {
 		t.Fatal("same executable managed twice")
 	}
+	for _, bad := range []string{`*.exe`, `C:\Games\**\x.exe`, `Games\x.exe`, `C:\a\*.exe`, `splitlink.exe`, `C:\x\ProxiFyre.exe`, `C:/x/y.exe`} {
+		if _, err := c.AddApp("bad", bad, nil); err == nil {
+			t.Errorf("%s was accepted", bad)
+			c.RemoveApp("bad")
+		}
+	}
+	if _, err := c.AddApp("Updater", `C:\Users\*\Chat\app-*\Chat.exe`, nil); err != nil {
+		t.Error(err)
+	}
+	c.RemoveApp("Updater")
 	if _, err := c.AddApp("Notes", "notes.txt", nil); err == nil {
 		t.Fatal("non-exe accepted")
 	}

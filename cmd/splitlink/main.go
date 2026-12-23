@@ -1,7 +1,7 @@
 // Command splitlink is a per-app network router for Windows.
 //
 // Commands so far: diag (Phase 0), default/restore/status/network (Phase 1),
-// app/engine/check (Phase 2).
+// app/engine/check (Phase 2), engine --redirect (Phase 3).
 package main
 
 import (
@@ -61,7 +61,7 @@ func main() {
 }
 
 func usage(w io.Writer) {
-	fmt.Fprint(w, `SplitLink - per-app network router (Phases 0-2)
+	fmt.Fprint(w, `SplitLink - per-app network router (Phases 0-3)
 
 Usage:
   splitlink diag [flags]              List adapters, metrics and routes (read-only)
@@ -81,10 +81,13 @@ Usage:
   splitlink app route <name> <net|default|block> [--on-down block|fallback]
                                       Save an app's rule
   splitlink app remove <name>         Stop managing an app
-  splitlink engine [--verbose] [--for 1m]
+  splitlink engine [--redirect] [--verbose] [--for 1m]
                                       Run every managed app's port. Type "switch <app>
-                                      <net>" to move an app live; only its connections
-                                      reconnect. No admin needed.
+                                      <net>" to move an app live; only that app is
+                                      touched. With --redirect (needs admin, ProxiFyre
+                                      installed) the apps' traffic is sent to their
+                                      ports; without it, only programs set to use the
+                                      port themselves are routed.
   splitlink check [<net> ...] [--download MB] [--udp N]
                                       Prove traffic routed to each network leaves through
                                       it (adapter counters, public IP).

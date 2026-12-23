@@ -234,11 +234,11 @@ func TestLiveSwitchDownload(t *testing.T) {
 	for _, n := range []Network{b, a} {
 		conns := d.conns.Load()
 		r := mustSwitch(t, e, "downloader", n)
-		if r.ClosedTCP < 1 {
+		if r.TCP < 1 {
 			t.Fatalf("the switch to %s closed no session, the download was not running", n.Name)
 		}
 		took := waitLive(t, "the download to resume on "+n.Name, 20*time.Second, func() bool { return d.conns.Load() > conns })
-		t.Logf("switched to %s: %d TCP session(s) closed, downloading again after %d ms", n.Name, r.ClosedTCP, took.Milliseconds())
+		t.Logf("switched to %s: %d TCP session(s) closed, downloading again after %d ms", n.Name, r.TCP, took.Milliseconds())
 		phase(n)
 	}
 	if now := e.proxy("downloader").Addr; now != port {
@@ -288,60 +288,61 @@ func TestLiveSwitchUDP(t *testing.T) {
 	waitResponsive(ctx, t, e, "voice", b)
 	waitResponsive(ctx, t, e, "voice", a)
 
-	// The newest association that got a reply, and when its first came.
-	// Replies on an older association do not count as reconnected.
-	var assocs, repliedOn, firstReply, opened atomic.Int64
+	// One association for the whole test: it must survive every switch.
+	u, err := socks.Associate(ctx, p.Addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lastReply atomic.Int64
+	var ended atomic.Bool
 	stream, stop := context.WithCancel(ctx)
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() { // the app: when its association dies, it opens another
+	go func() { u.Wait(); ended.Store(true) }()
+	wg.Add(2)
+	go func() {
 		defer wg.Done()
-		q := dnsQuery(7, "example.com")
-		for stream.Err() == nil {
-			u, err := socks.Associate(stream, p.Addr)
-			if err != nil {
-				time.Sleep(20 * time.Millisecond)
-				continue
+		buf := make([]byte, 1500)
+		for {
+			if _, _, err := u.ReadFrom(buf); err != nil {
+				return
 			}
-			opened.Store(time.Now().UnixNano())
-			id := assocs.Add(1)
-			dead := make(chan struct{})
-			go func() { u.Wait(); close(dead) }()
-			go func() {
-				if _, _, err := u.ReadFrom(make([]byte, 1500)); err == nil {
-					firstReply.Store(time.Now().UnixNano())
-					repliedOn.Store(id)
-				}
-			}()
-			dst, _ := socks.ParseTarget(DNSServer)
-			tick := time.NewTicker(20 * time.Millisecond)
-		send:
-			for {
-				select {
-				case <-stream.Done():
-					break send
-				case <-dead:
-					break send
-				case <-tick.C:
-					u.WriteTo(q, dst)
-				}
-			}
-			tick.Stop()
-			u.Close()
+			lastReply.Store(time.Now().UnixNano())
 		}
 	}()
-	waitLive(t, "the first UDP reply", 10*time.Second, func() bool { return repliedOn.Load() != 0 })
+	go func() {
+		defer wg.Done()
+		defer u.Close()
+		q := dnsQuery(7, "example.com")
+		dst, _ := socks.ParseTarget(DNSServer)
+		tick := time.NewTicker(20 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stream.Done():
+				return
+			case <-tick.C:
+				u.WriteTo(q, dst)
+			}
+		}
+	}()
+	waitLive(t, "the first UDP reply", 10*time.Second, func() bool { return lastReply.Load() != 0 })
 	for _, n := range []Network{b, a, b, a} {
 		time.Sleep(1500 * time.Millisecond)
-		was := assocs.Load()
-		at := time.Now()
 		r := mustSwitch(t, e, "voice", n)
-		if r.ClosedUDP != 1 {
-			t.Fatalf("switch to %s closed %d UDP sessions, want 1", n.Name, r.ClosedUDP)
+		if r.UDP != 1 {
+			t.Fatalf("switch to %s moved %d UDP sessions, want 1", n.Name, r.UDP)
 		}
-		waitLive(t, "UDP replies on "+n.Name, 15*time.Second, func() bool { return repliedOn.Load() > was })
-		t.Logf("switched to %s: UDP session open again after %d ms, first reply from the internet after %d ms", n.Name,
-			time.Unix(0, opened.Load()).Sub(at).Milliseconds(), time.Unix(0, firstReply.Load()).Sub(at).Milliseconds())
+		// The old network's sockets are closed now. Skip replies that were
+		// already waiting on this side; any later one used the new network.
+		at := time.Now()
+		waitLive(t, "UDP replies on "+n.Name, 15*time.Second, func() bool {
+			return time.Unix(0, lastReply.Load()).Sub(at) > 5*time.Millisecond
+		})
+		t.Logf("switched to %s: replies flow again within %d ms, on the same UDP session", n.Name,
+			time.Unix(0, lastReply.Load()).Sub(at).Milliseconds())
+		if ended.Load() {
+			t.Fatal("the UDP session ended; it should have moved")
+		}
 	}
 	stop()
 	wg.Wait()
@@ -422,8 +423,8 @@ func TestLiveFiftySwitches(t *testing.T) {
 		}
 		at := time.Now()
 		r := mustSwitch(t, e, "app", n)
-		if r.ClosedTCP != 1 || r.ClosedUDP != 1 {
-			t.Fatalf("switch %d closed %d TCP and %d UDP sessions, want 1 and 1", i, r.ClosedTCP, r.ClosedUDP)
+		if r.TCP != 1 || r.UDP != 1 {
+			t.Fatalf("switch %d closed %d TCP and %d UDP sessions, want 1 and 1", i, r.TCP, r.UDP)
 		}
 		if !isClosed(conn) {
 			t.Fatalf("switch %d left the TCP session open", i)

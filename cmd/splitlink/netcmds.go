@@ -19,6 +19,7 @@ import (
 	"splitlink/internal/config"
 	"splitlink/internal/netinfo"
 	"splitlink/internal/netmgr"
+	"splitlink/internal/redirect"
 )
 
 // homeDir is where SplitLink keeps config.json and state\. It is the
@@ -382,12 +383,23 @@ func cmdRestore(args []string) int {
 	if !needAdmin("Restoring network settings") {
 		return 1
 	}
+	cleaned, err := restoreRedirector()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return 1
+	}
+	if cleaned {
+		fmt.Println("Stopped the redirector left by an earlier session and put its settings back.")
+	}
 	m, rec, err := netmgr.Open(stateDir(), nil)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		return 1
 	}
 	defer m.Close()
+	if rec == nil && cleaned {
+		return 0
+	}
 	if rec == nil {
 		fmt.Println("Nothing to restore: no saved session in", stateDir())
 		return 0
@@ -431,6 +443,11 @@ func cmdStatus(args []string) int {
 				}
 			}
 		}
+	}
+
+	if redirect.Leftover(redirectDir()) {
+		fmt.Println("A session that redirected apps did not stop cleanly: those apps may have no internet.")
+		fmt.Println("Run `splitlink restore` as administrator to put things back.")
 	}
 
 	adapters, err := netinfo.List()

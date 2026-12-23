@@ -160,7 +160,7 @@ func TestSwitchMovesOneAppLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.ClosedTCP != 1 || res.Effective != "LO2" {
+	if res.TCP != 1 || res.Effective != "LO2" {
 		t.Fatalf("switch result %+v", res)
 	}
 	if !isClosed(dl) {
@@ -180,8 +180,14 @@ func TestSwitchMovesOneAppLive(t *testing.T) {
 	dl3 := mustConnect(t, e, "dl", srv, "127.0.0.1")
 	dl3.Close()
 	stillOpen(t, chat)
-	if got := rec.texts(); len(got) != 2 || !strings.Contains(got[0], "Downloader moved to LO2") {
-		t.Fatalf("events %q", got)
+	var got []string
+	for _, s := range rec.texts() { // "reconnected" events come at any time
+		if strings.HasPrefix(s, string(EventSwitched)+": ") {
+			got = append(got, s)
+		}
+	}
+	if len(got) != 2 || !strings.Contains(got[0], "Downloader moved to LO2") {
+		t.Fatalf("switch events %q, all %q", got, rec.texts())
 	}
 }
 

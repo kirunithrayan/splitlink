@@ -108,7 +108,7 @@ func startSplitlinkIn(t *testing.T, exe, home string, newGroup, input bool, args
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	p := &proc{in: in, cmd: cmd, lines: make(chan string, 256), done: make(chan error, 1)}
+	p := &proc{in: in, cmd: cmd, lines: make(chan string, 8192), done: make(chan error, 1)}
 	go func() {
 		sc := bufio.NewScanner(stdout)
 		for sc.Scan() {
