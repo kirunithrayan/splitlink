@@ -174,11 +174,24 @@ func redirectorState(t *testing.T) svc.State {
 	return st.State
 }
 
-// TestAdminRedirect runs the real program with ProxiFyre and ordinary apps
-// that know nothing about it, on every pair of connected networks' worth
-// of routes: which network each app uses, live switches, blocking, the
-// redirector dying, and the clean-up.
-func TestAdminRedirect(t *testing.T) {
+// network is a connected network and the public address it shows.
+type network struct {
+	netinfo.Adapter
+	ip string
+}
+
+// both is what the client's "who" prints on a network.
+func both(n network) string { return "tcp " + n.ip + ", udp " + n.ip }
+
+// bed is what the redirect tests share: the programs and the networks.
+type bed struct {
+	exe, home                string
+	callExe, webExe, freeExe string
+	def, other               network // the default network and another one
+}
+
+func newBed(t *testing.T) bed {
+	t.Helper()
 	if !netmgr.IsElevated() {
 		t.Skip("needs an elevated (administrator) process")
 	}
@@ -203,10 +216,6 @@ func TestAdminRedirect(t *testing.T) {
 	freeExe := build("sltest-free.exe", "./testdata/client")
 
 	// The two networks and the public address each one shows.
-	type network struct {
-		netinfo.Adapter
-		ip string
-	}
 	adapters, err := netinfo.List()
 	if err != nil {
 		t.Fatal(err)
@@ -234,8 +243,16 @@ func TestAdminRedirect(t *testing.T) {
 	if def.ip == "" || other.ip == "" || def.ip == other.ip {
 		t.Skip("needs two connected networks with different public addresses")
 	}
-	both := func(n network) string { return "tcp " + n.ip + ", udp " + n.ip }
+	return bed{exe, home, callExe, webExe, freeExe, def, other}
+}
 
+// TestAdminRedirect runs the real program with ProxiFyre and ordinary apps
+// that know nothing about it, on every pair of connected networks' worth
+// of routes: which network each app uses, live switches, blocking, the
+// redirector dying, and the clean-up.
+func TestAdminRedirect(t *testing.T) {
+	b := newBed(t)
+	exe, home, callExe, webExe, freeExe, def, other := b.exe, b.home, b.callExe, b.webExe, b.freeExe, b.def, b.other
 	for name, path := range map[string]string{"call": callExe, "web": webExe} {
 		if out, code := runSplitlink(t, exe, home, "app", "add", name, path, "--route", other.GUID); code != 0 {
 			t.Fatal(out)

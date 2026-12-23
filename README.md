@@ -22,11 +22,13 @@ Working:
 - gives each app its own local proxy port, for both TCP and UDP
 - moves one app to another network without touching the others, whether or not
   the app has a proxy setting
-- refuses games it recognises as having anti-cheat
+- keeps your rules in one file you can read and edit, and uses changes while
+  it's running
+- copies your rules to another PC
+- refuses games it recognises as having anti-cheat, and lets you protect others
 
 Still to come:
 
-- profiles, and a protected list you can edit yourself
 - running in the background as a Windows service
 - a proper desktop app with a tray icon and an installer
 
@@ -90,8 +92,10 @@ already on your PC and easy to test with:
 .\bin\splitlink.exe app add Curl curl.exe --route WiFi
 ```
 
-Some apps, like Discord, change folder with every update. Give those the full
-path with a `*` in the part that changes, for example
+The name alone is enough if SplitLink can find the program. If it can't, the app
+stays on your default network until SplitLink sees it running and has checked
+its folder for an anti-cheat. The full path always works. Some apps, like
+Discord, change folder with every update, so put a `*` in the part that changes:
 `"C:\Users\*\AppData\Local\Discord\app-*\Discord.exe"`.
 
 Now open a terminal **as administrator**, start the engine and leave the window
@@ -124,6 +128,10 @@ how long the app took to start receiving again.
 If an app was already open when you started the engine, restart it. Until then it
 keeps its old connections.
 
+You can also add, change or remove apps from another window while the engine
+runs, for example with `app route Curl Ethernet`. It picks that up in about a
+second.
+
 Don't want the driver? Leave out `--redirect` and you don't need administrator
 rights either, but then you have to point the app's own SOCKS5 setting at the
 port the engine shows.
@@ -131,6 +139,41 @@ port the engine shows.
 If an app's network goes down, the app is blocked until it comes back, so it
 never quietly ends up on the wrong one. If you'd rather it used the default
 network in the meantime, type `ondown Curl fallback`.
+
+## Protecting your games
+
+Some anti-cheats could see redirecting as tampering, so SplitLink leaves games
+alone. It comes with a list of known ones and looks for anti-cheat files next to
+every program before it touches it. It can still miss one. If you have a game
+that isn't on the list, add it:
+
+```powershell
+.\bin\splitlink.exe protect add MyGame.exe
+```
+
+A protected program always stays on your default network, even if you've given it
+a rule. `protect` shows the list, and `protect check "C:\path\to\game.exe"` tells
+you what SplitLink thinks of a program and why.
+
+You can take a name off the list with `protect remove`, but think twice. If the
+game does use an anti-cheat, redirecting it could get you banned.
+
+## Your rules file
+
+Everything is in `bin\data\config.json`. You can open it in Notepad, and you can
+write a network's name in it, like `"route": "WiFi"`. Save it and the engine uses
+it. If you make a mistake, SplitLink tells you, keeps the rules it had and leaves
+your file alone. `splitlink rules` checks it for you.
+
+To take your rules to another PC:
+
+```powershell
+.\bin\splitlink.exe rules export my-rules.json
+.\bin\splitlink.exe rules import my-rules.json
+```
+
+If a network has a different name there, add `--map "WiFi=Wi-Fi 2"`. Importing
+never adds a protected game and never takes anything off your protected list.
 
 ## Changing the default network
 
@@ -156,6 +199,8 @@ this:
 | `diag` | See adapters and routes. Add `--probe` for ping and loss. |
 | `network` | List networks, or name one: `network name <network> <nickname>` |
 | `app` | List your apps, or use `app add`, `app route` and `app remove` |
+| `protect` | See or change the programs SplitLink never touches |
+| `rules` | Check your rules file, or `rules export` and `rules import` |
 | `engine` | Run the ports and switch apps live. Add `--redirect` to move normal apps (administrator) |
 | `check` | Prove that each network really carries its own traffic |
 | `default set` | Change the default network until you stop it (administrator) |
@@ -170,12 +215,17 @@ each network, so on mobile data you may want `check --download 0`.
 
 **Don't add games that use anti-cheat.** SplitLink refuses the ones it
 recognises, by name or by the anti-cheat files next to them, but it won't catch
-every game. Protected games always stay on your default network.
+every game. Protect the ones it misses yourself.
 
 **The driver sees all your traffic while redirecting is on.** That includes
 games, even though SplitLink leaves them alone. I found nothing saying
 anti-cheats mind, and nothing saying they don't. If you'd rather not risk it,
 stop the engine before you play.
+
+**Adding or removing an app interrupts the others.** ProxiFyre has to restart,
+which took one to four seconds here. In that time your other managed apps
+reconnect and can use the default network, whatever their rules say. Switching
+an app doesn't do this.
 
 **Managed apps only use IPv4.** On a network without IPv6 their connections
 would open and then break, so SplitLink turns IPv6 off for them everywhere.

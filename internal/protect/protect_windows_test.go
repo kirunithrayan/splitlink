@@ -73,3 +73,75 @@ func TestApp(t *testing.T) {
 		t.Error("this running test program was not located by its name")
 	}
 }
+
+func TestUserChanges(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "Games")
+	mine := touch(t, root, "Mine", "v1", "Mine.exe")
+	eac := touch(t, root, "Shooter", "cs2.exe")
+	touch(t, root, "Shooter", "EasyAntiCheat", "setup.exe")
+	l := Shipped().With(
+		[]string{"solo.exe", filepath.Join(root, "Mine", "*", "Mine.exe")},
+		[]string{"CS2.exe", "Overwatch.exe"})
+
+	if l.Program("solo.exe") == "" || l.Program(`C:\Any\Solo.EXE`) == "" {
+		t.Error("a name the user protected is not protected")
+	}
+	if l.Program(mine) == "" {
+		t.Error("a path the user protected is not protected")
+	}
+	if r, _ := l.App("mine.exe"); r != "" {
+		t.Errorf("another program with that file name is protected: %q", r)
+	}
+	if r, _ := l.App(filepath.Join(root, "Mine", "*", "Mine.exe")); r == "" {
+		t.Error("a rule written like the protected entry is accepted")
+	}
+	if r := l.Program("overwatch.exe"); r != "" {
+		t.Errorf("a name the user took off is still listed: %q", r)
+	}
+	// Taking a name off never hides an anti-cheat that is really there.
+	if r := l.Program(eac); !strings.Contains(r, "Easy Anti-Cheat") {
+		t.Errorf("game with anti-cheat files, taken off the list: %q", r)
+	}
+	if Shipped().Program("cs2.exe") == "" {
+		t.Error("the shipped list itself was changed")
+	}
+
+	self, _ := os.Executable()
+	if got := (&List{}).With([]string{self}, nil).Running(); len(got) != 1 {
+		t.Errorf("Running() = %q, want this test program", got)
+	}
+	if got := (&List{}).With([]string{filepath.Join(root, filepath.Base(self))}, nil).Running(); len(got) != 0 {
+		t.Errorf("Running() = %q for a program in another folder", got)
+	}
+}
+
+func TestCheckFindsPrograms(t *testing.T) {
+	l := Shipped()
+	v := l.Check("curl.exe", nil) // comes with Windows and is on the PATH
+	if v.Reason != "" || len(v.Programs) == 0 || !strings.EqualFold(filepath.Base(v.Programs[0]), "curl.exe") {
+		t.Errorf("curl.exe: %+v", v)
+	}
+	if v := l.Check("slt-nowhere.exe", nil); v.Reason != "" || v.Located || len(v.Programs) != 0 {
+		t.Errorf("a program that is nowhere: %+v", v)
+	}
+	root := t.TempDir()
+	tool, game := touch(t, root, "Tool", "both.exe"), touch(t, root, "Shooter", "both.exe")
+	touch(t, root, "Shooter", "EasyAntiCheat", "setup.exe")
+	if v := l.Check("both.exe", []string{tool, game, filepath.Join(root, "gone", "both.exe")}); v.Reason != "" || len(v.Programs) != 1 || v.Programs[0] != tool {
+		t.Errorf("a game and a tool with one name: %+v", v)
+	}
+	if v := l.Check("both.exe", []string{game}); v.Reason == "" || len(v.Programs) != 0 {
+		t.Errorf("only the game: %+v", v)
+	}
+	for match, ok := range map[string]bool{
+		tool: true, filepath.Join(root, "To*", "both.exe"): true,
+		game: false, filepath.Join(root, "*", "both.exe"): false, // one of them is a game
+	} {
+		if v := l.Check(match, nil); (v.Reason == "") != ok || (len(v.Programs) == 1) != ok {
+			t.Errorf("%s: %+v", match, v)
+		}
+	}
+	if v := l.Check(filepath.Join(root, "None*", "both.exe"), nil); v.Reason != "" || len(v.Programs) != 0 {
+		t.Errorf("a pattern that finds nothing yet: %+v", v)
+	}
+}

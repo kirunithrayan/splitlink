@@ -1,7 +1,8 @@
 // Command splitlink is a per-app network router for Windows.
 //
 // Commands so far: diag (Phase 0), default/restore/status/network (Phase 1),
-// app/engine/check (Phase 2), engine --redirect (Phase 3).
+// app/engine/check (Phase 2), engine --redirect (Phase 3), protect/rules
+// (Phase 4).
 package main
 
 import (
@@ -41,6 +42,10 @@ func main() {
 		os.Exit(cmdSetup(os.Args[2:]))
 	case "app", "apps":
 		os.Exit(cmdApp(os.Args[2:]))
+	case "protect":
+		os.Exit(cmdProtect(os.Args[2:]))
+	case "rules", "rule":
+		os.Exit(cmdRules(os.Args[2:]))
 	case "engine":
 		os.Exit(cmdEngine(os.Args[2:]))
 	case "check":
@@ -61,7 +66,7 @@ func main() {
 }
 
 func usage(w io.Writer) {
-	fmt.Fprint(w, `SplitLink - per-app network router (Phases 0-3)
+	fmt.Fprint(w, `SplitLink - per-app network router (Phases 0-4)
 
 Usage:
   splitlink diag [flags]              List adapters, metrics and routes (read-only)
@@ -81,13 +86,23 @@ Usage:
   splitlink app route <name> <net|default|block> [--on-down block|fallback]
                                       Save an app's rule
   splitlink app remove <name>         Stop managing an app
+  splitlink protect [list]            Show the programs that are never redirected
+  splitlink protect add <exe>         Protect a program: it only follows the default network
+  splitlink protect remove <exe>      Take a program off the list
+  splitlink protect check <exe>       Say whether a program is protected, and why
+  splitlink rules [check]             Check the rules file after editing it by hand
+  splitlink rules export <file>       Write your rules to a file for another PC
+  splitlink rules import <file> [--replace] [--map "WiFi=Wi-Fi 2"]
+                                      Add a file's rules to yours. --replace also removes
+                                      the apps it does not have; --map renames networks
   splitlink engine [--redirect] [--verbose] [--for 1m]
                                       Run every managed app's port. Type "switch <app>
                                       <net>" to move an app live; only that app is
                                       touched. With --redirect (needs admin, ProxiFyre
                                       installed) the apps' traffic is sent to their
                                       ports; without it, only programs set to use the
-                                      port themselves are routed.
+                                      port themselves are routed. Rules changed with the
+                                      commands above, or in the file, are used right away.
   splitlink check [<net> ...] [--download MB] [--udp N]
                                       Prove traffic routed to each network leaves through
                                       it (adapter counters, public IP).

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -16,66 +17,9 @@ import (
 	"splitlink/internal/config"
 	"splitlink/internal/engine"
 	"splitlink/internal/netinfo"
+	"splitlink/internal/protect"
+	"splitlink/internal/rules"
 )
-
-// resolveRoute turns "default", "block" or a network name into a route.
-// Networks not connected now are found among those SplitLink has seen.
-func resolveRoute(arg string, adapters []netinfo.Adapter, cfg *config.Config) (engine.Route, error) {
-	switch strings.ToLower(arg) {
-	case "default":
-		return engine.DefaultRoute(), nil
-	case "block", "blocked":
-		return engine.BlockRoute(), nil
-	}
-	a, err := resolveNetwork(arg, adapters, cfg)
-	if err != nil {
-		known, ok := resolveKnown(arg, cfg)
-		if !ok {
-			return engine.Route{}, err
-		}
-		a = known
-	}
-	return engine.Via(a.GUID), nil
-}
-
-// routeName words a stored route for people.
-func routeName(stored string, cfg *config.Config) string {
-	r, err := engine.ParseRoute(stored)
-	if err != nil {
-		return stored + " (invalid)"
-	}
-	switch r.Kind {
-	case engine.RouteDefault:
-		return "default network"
-	case engine.RouteBlock:
-		return "blocked"
-	}
-	if n, ok := cfg.Networks[r.Network]; ok {
-		if n.Nickname != "" {
-			return n.Nickname
-		}
-		if n.LastAlias != "" {
-			return n.LastAlias
-		}
-	}
-	return r.Network
-}
-
-// rememberNetworks records every connected internet adapter's name in the
-// config, so routes to it can be named while it is unplugged.
-func rememberNetworks(cfg *config.Config, adapters []netinfo.Adapter) {
-	changed := false
-	for _, a := range adapters {
-		if a.Up && a.Type != "loopback" && a.HasInternetGateway() {
-			changed = cfg.Remember(a.GUID, a.Alias, a.Description) || changed
-		}
-	}
-	if changed {
-		if err := cfg.Save(configPath()); err != nil {
-			fmt.Fprintln(os.Stderr, "warning: could not save", configPath()+":", err)
-		}
-	}
-}
 
 // fields splits a typed line on spaces, keeping "quoted parts" together.
 func fields(line string) []string {
@@ -103,20 +47,29 @@ func fields(line string) []string {
 	return out
 }
 
-// saveRule reloads the config (another command may have changed it), sets
-// one app's rule and saves.
-func saveRule(key string, set func(a *config.App)) error {
-	cfg, err := config.Load(configPath())
+// loadRules reads and checks the rules for commands that show or change
+// them. A file with a mistake is an error, never something to write over.
+func loadRules() (*config.Config, []netinfo.Adapter, error) {
+	adapters, err := netinfo.List()
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	a, ok := cfg.Apps[key]
-	if !ok {
-		return fmt.Errorf("app %q is no longer in %s", key, configPath())
+	cfg, changed, err := rules.Load(configPath(), adapters, engine.PortFree)
+	if err != nil {
+		return nil, nil, err
 	}
-	set(a)
-	return cfg.Save(configPath())
+	if rules.Remember(cfg, adapters) || changed {
+		if err := cfg.Save(configPath()); err != nil {
+			return nil, nil, err
+		}
+	}
+	return cfg, adapters, nil
 }
+
+func failed(err error) int { fmt.Fprintln(os.Stderr, "error:", err); return 1 }
+
+// liveNote ends every command that changes the rules.
+const liveNote = "A running engine uses it within about a second."
 
 // ---- splitlink app ----
 
@@ -124,9 +77,10 @@ func cmdApp(args []string) int {
 	if len(args) == 0 {
 		args = []string{"list"}
 	}
-	cfg := loadConfig()
-	adapters, _ := netinfo.List()
-	rememberNetworks(cfg, adapters)
+	cfg, adapters, err := loadRules()
+	if err != nil {
+		return failed(err)
+	}
 	flags, pos := splitArgs(args[1:], map[string]bool{"route": true, "on-down": true})
 	fs := flag.NewFlagSet("app", flag.ContinueOnError)
 	routeArg := fs.String("route", "", "default, block or a network")
@@ -134,10 +88,9 @@ func cmdApp(args []string) int {
 	if err := fs.Parse(flags); err != nil {
 		return 2
 	}
-	fail := func(err error) int { fmt.Fprintln(os.Stderr, "error:", err); return 1 }
 	setRule := func(a *config.App) error {
 		if *routeArg != "" {
-			r, err := resolveRoute(*routeArg, adapters, cfg)
+			r, err := rules.ResolveRoute(*routeArg, adapters, cfg)
 			if err != nil {
 				return err
 			}
@@ -161,9 +114,14 @@ func cmdApp(args []string) int {
 		}
 		tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(tw, "APP\tPROGRAM\tPORT\tROUTE\tIF ITS NETWORK DROPS")
+		list := rules.ProtectedList(protect.Shipped(), cfg)
 		for _, k := range cfg.AppKeys() {
 			a := cfg.Apps[k]
-			fmt.Fprintf(tw, "%s\t%s\t127.0.0.1:%d\t%s\t%s\n", a.Name, a.Match, a.Port, routeName(a.Route, cfg), orDefault(a.OnNetworkDown, "block"))
+			if why, _ := list.App(a.Match); why != "" {
+				fmt.Fprintf(tw, "%s\t%s\t-\tdefault network\tPROTECTED: %s\n", a.Name, a.Match, why)
+				continue
+			}
+			fmt.Fprintf(tw, "%s\t%s\t127.0.0.1:%d\t%s\t%s\n", a.Name, a.Match, a.Port, rules.RouteName(a.Route, cfg), orDefault(a.OnNetworkDown, "block"))
 		}
 		tw.Flush()
 	case "add":
@@ -171,22 +129,31 @@ func cmdApp(args []string) int {
 			fmt.Fprintln(os.Stderr, "usage: splitlink app add <name> <program.exe or full path> [--route <network|default|block>] [--on-down block|fallback]")
 			return 2
 		}
-		if err := refuseProtected(pos[0], pos[1]); err != nil {
-			return fail(err)
+		if err := refuseProtected(cfg, pos[0], pos[1]); err != nil {
+			return failed(err)
 		}
 		a, err := cfg.AddApp(pos[0], pos[1], engine.PortFree)
 		if err != nil {
-			return fail(err)
+			return failed(err)
 		}
 		if err := setRule(a); err != nil {
 			cfg.RemoveApp(pos[0])
-			return fail(err)
+			return failed(err)
 		}
 		if err := cfg.Save(configPath()); err != nil {
-			return fail(err)
+			return failed(err)
 		}
-		fmt.Printf("Added %s (%s) on port 127.0.0.1:%d, route %s.\n", a.Name, a.Match, a.Port, routeName(a.Route, cfg))
+		fmt.Printf("Added %s (%s) on port 127.0.0.1:%d, route %s.\n", a.Name, a.Match, a.Port, rules.RouteName(a.Route, cfg))
 		fmt.Println("The port is the app's for good; switching its network later never changes it.")
+		fmt.Println(liveNote, addNote)
+		switch v := rules.ProtectedList(protect.Shipped(), cfg).Check(a.Match, nil); {
+		case len(v.Programs) == 0:
+			fmt.Printf("%s was not found on disk or running. It uses the default network until SplitLink sees it running and has looked for an anti-cheat in its folder. Its full path works at once.\n", a.Match)
+		case !filepath.IsAbs(a.Match):
+			fmt.Printf("Found: %s. A copy somewhere else is added when SplitLink sees it running.\n", strings.Join(v.Programs, ", "))
+		case !v.Located:
+			fmt.Printf("note: there is no such file now: %s\n", a.Match)
+		}
 		fmt.Println(detectionNote)
 	case "remove", "rm":
 		if len(pos) != 1 {
@@ -194,12 +161,12 @@ func cmdApp(args []string) int {
 			return 2
 		}
 		if !cfg.RemoveApp(pos[0]) {
-			return fail(fmt.Errorf("no managed app called %q", pos[0]))
+			return failed(fmt.Errorf("no managed app called %q", pos[0]))
 		}
 		if err := cfg.Save(configPath()); err != nil {
-			return fail(err)
+			return failed(err)
 		}
-		fmt.Printf("Removed %s.\n", pos[0])
+		fmt.Printf("Removed %s. %s %s\n", pos[0], liveNote, addNote)
 	case "route":
 		if len(pos) != 2 {
 			fmt.Fprintln(os.Stderr, "usage: splitlink app route <name> <network|default|block> [--on-down block|fallback]")
@@ -207,16 +174,16 @@ func cmdApp(args []string) int {
 		}
 		a, ok := cfg.App(pos[0])
 		if !ok {
-			return fail(fmt.Errorf("no managed app called %q", pos[0]))
+			return failed(fmt.Errorf("no managed app called %q", pos[0]))
 		}
 		*routeArg = pos[1]
 		if err := setRule(a); err != nil {
-			return fail(err)
+			return failed(err)
 		}
 		if err := cfg.Save(configPath()); err != nil {
-			return fail(err)
+			return failed(err)
 		}
-		fmt.Printf("Saved: %s -> %s. A running engine applies it when you type \"switch %s %s\" in its window.\n", a.Name, routeName(a.Route, cfg), a.Name, pos[1])
+		fmt.Printf("Saved: %s -> %s. %s\n", a.Name, rules.RouteName(a.Route, cfg), liveNote)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown app command %q (list, add, remove, route)\n", args[0])
 		return 2
@@ -245,71 +212,48 @@ func cmdEngine(args []string) int {
 	if *redir && !needAdmin("Redirecting apps") {
 		return 1
 	}
-	cfg := loadConfig()
-	if len(cfg.Apps) == 0 {
-		fmt.Fprintln(os.Stderr, "No managed apps. Add one with: splitlink app add <name> <program.exe or full path>")
-		return 1
+	logf := func(f string, a ...any) {
+		fmt.Printf("[%s] %s\n", time.Now().Format("15:04:05"), fmt.Sprintf(f, a...))
 	}
 	adapters, err := netinfo.List()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
-		return 1
-	}
-	rememberNetworks(cfg, adapters)
-
-	logf := func(f string, a ...any) {
-		fmt.Printf("[%s] %s\n", time.Now().Format("15:04:05"), fmt.Sprintf(f, a...))
+		return failed(err)
 	}
 	eng := engine.New()
 	eng.Logf, eng.Verbose = logf, *verbose
 	eng.OnEvent = func(ev engine.Event) { logf("%s", ev.Text) }
-	eng.NetworkName = func(guid, alias string) string {
-		if n := cfg.Nickname(guid); n != "" {
-			return n
-		}
-		if n, ok := cfg.Networks[strings.ToUpper(guid)]; ok && alias == guid && n.LastAlias != "" {
-			return n.LastAlias
-		}
-		return alias
-	}
 	eng.RefreshIPv6Internet()
 	eng.SetAdapters(adapters)
-	for _, k := range cfg.AppKeys() {
-		a := cfg.Apps[k]
-		r, err := engine.ParseRoute(a.Route)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "error: %s: %v\n", a.Name, err)
-			eng.Close()
-			return 1
-		}
-		d, _ := engine.ParseOnDrop(a.OnNetworkDown)
-		if err := eng.Add(engine.App{ID: k, Name: a.Name, Port: a.Port, Route: r, OnDrop: d}); err != nil {
-			fmt.Fprintln(os.Stderr, "error:", err)
-			eng.Close()
-			return 1
+	run := rules.NewRunner(configPath(), eng)
+	run.Logf = logf
+	if *redir {
+		run.OpenRedirector = func() (rules.Redirector, error) {
+			r, err := openRedirector(logf)
+			if err != nil {
+				return nil, err
+			}
+			return r, nil
 		}
 	}
-	defer eng.Close()
-	stopRedirect := func() {}
-	if *redir {
-		stop, err := startRedirect(cfg, logf)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "error:", err)
-			return 1
-		}
-		stopRedirect = stop
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := run.Start(ctx); err != nil {
+		return failed(err)
+	}
+	if len(run.Config().Apps) == 0 {
+		fmt.Println("No managed apps yet. Add one from another window: splitlink app add <name> <program.exe or full path>")
+	} else if *redir {
 		fmt.Println("An app that is already running keeps its open connections as they are; restart it to move everything.")
 	}
-	printApps(eng)
+	printApps(run)
 	fmt.Println("Only programs on this PC can use these ports (127.0.0.1). Each app keeps its port on every route.")
 	fmt.Println(`Type "switch <app>[,<app>...] <network|default|block>", "ondown <app> block|fallback", "status" or "quit".`)
 	if *dur > 0 {
 		fmt.Printf("Stopping automatically in %s.\n", *dur)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go eng.Run(ctx, 2*time.Second)
+	fmt.Println("Rules you change from another window or in", configPath(), "are used right away.")
+	go run.Run(ctx)
 
 	lines := make(chan string)
 	go func() {
@@ -341,14 +285,20 @@ loop:
 				lines = nil // stdin closed: keep running until a signal or --for
 				continue
 			}
-			if consoleCommand(eng, line) {
+			if consoleCommand(run, line) {
 				break loop
 			}
 		}
 	}
 	apps := eng.Apps()
-	stopRedirect() // before the ports close, so no app is sent to a closed port
-	eng.Close()
+	cancel()
+	stopErr := run.Stop()
+	if stopErr != nil {
+		fmt.Fprintln(os.Stderr, "error: stopping the redirector:", stopErr)
+		fmt.Fprintln(os.Stderr, "Run `splitlink restore` as administrator to try again.")
+	} else if *redir {
+		logf("redirector stopped; managed apps use the default network again")
+	}
 	fmt.Printf("Stopped after %s. Totals:\n", time.Since(started).Round(time.Second))
 	for _, s := range apps {
 		st := s.Stats
@@ -357,24 +307,39 @@ loop:
 			bytesHuman(float64(st.TCPDown.Load())), bytesHuman(float64(st.TCPUp.Load())),
 			st.UDPTotal.Load(), bytesHuman(float64(st.UDPDown.Load())), bytesHuman(float64(st.UDPUp.Load())))
 	}
+	if stopErr != nil {
+		return 1
+	}
 	return 0
 }
 
-func printApps(eng *engine.Engine) {
+func printApps(run *rules.Runner) {
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "APP\tPORT\tTRAFFIC GOES TO\tOPEN TCP/UDP\tTCP DOWN/UP\tUDP DOWN/UP")
-	for _, s := range eng.Apps() {
+	for _, s := range run.Engine.Apps() {
 		// Kept apart: a call is UDP, and one that receives nothing must
 		// not hide behind the app's TCP traffic.
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%d/%d\t%s/%s\t%s/%s\n", s.Name, s.Addr, s.Effective, s.TCP, s.UDP,
 			bytesHuman(float64(s.Stats.TCPDown.Load())), bytesHuman(float64(s.Stats.TCPUp.Load())),
 			bytesHuman(float64(s.Stats.UDPDown.Load())), bytesHuman(float64(s.Stats.UDPUp.Load())))
 	}
+	missing := run.Missing()
+	protected := run.Protected()
+	for _, k := range run.Config().AppKeys() {
+		if protected[k] != "" {
+			fmt.Fprintf(tw, "%s\t-\tdefault network (protected)\t-\t-\t-\n", run.Config().Apps[k].Name)
+		}
+	}
 	tw.Flush()
+	for _, k := range run.Config().AppKeys() {
+		if missing[k] && run.OpenRedirector != nil {
+			fmt.Printf("%s is not redirected yet: %s was not found. It uses the default network until SplitLink sees it running.\n", run.Config().Apps[k].Name, run.Config().Apps[k].Match)
+		}
+	}
 }
 
 // consoleCommand runs one typed command; true means quit.
-func consoleCommand(eng *engine.Engine, line string) bool {
+func consoleCommand(run *rules.Runner, line string) bool {
 	f := fields(line)
 	if len(f) > 3 && (strings.EqualFold(f[0], "switch") || strings.EqualFold(f[0], "move") || strings.EqualFold(f[0], "ondown")) {
 		// switch Curl Test WiFi: the last word is the route, the rest the app.
@@ -383,12 +348,11 @@ func consoleCommand(eng *engine.Engine, line string) bool {
 	if len(f) == 0 {
 		return false
 	}
-	cfg := loadConfig()
 	switch strings.ToLower(f[0]) {
 	case "quit", "exit", "q":
 		return true
 	case "status", "s":
-		printApps(eng)
+		printApps(run)
 	case "help", "?":
 		fmt.Println(`switch <app>[,<app>...] <network|default|block>   move apps now (their connections reconnect);`)
 		fmt.Println(`                                                 quote names with spaces: switch "My App" "Wi-Fi 2"`)
@@ -401,31 +365,24 @@ func consoleCommand(eng *engine.Engine, line string) bool {
 			return false
 		}
 		adapters, _ := netinfo.List()
-		to, err := resolveRoute(f[2], adapters, cfg)
+		to, err := rules.ResolveRoute(f[2], adapters, run.Config())
 		if err != nil {
 			fmt.Println("error:", err)
 			return false
 		}
 		for _, name := range strings.Split(f[1], ",") {
-			key := config.AppKey(name)
-			if _, ok := cfg.Apps[key]; !ok {
-				fmt.Printf("error: no managed app called %q\n", name)
-				continue
-			}
-			res, err := eng.Switch(key, to)
+			res, err := run.Switch(name, to)
 			switch {
 			case errors.Is(err, engine.ErrNetworkDown):
 				fmt.Printf("WARNING: %v\n", err)
+			case errors.Is(err, rules.ErrNotSaved):
+				fmt.Printf("%s -> %s, but only until the engine stops: %v\n", name, res.Effective, err)
 			case err != nil:
 				fmt.Println("error:", err)
 			case res.Unchanged:
-				fmt.Printf("%s is already on %s.\n", cfg.Apps[key].Name, res.Effective)
+				fmt.Printf("%s is already on %s.\n", name, res.Effective)
 			default:
-				if err := saveRule(key, func(a *config.App) { a.Route = to.String() }); err != nil {
-					fmt.Printf("%s moved to %s, but the rule could not be saved: %v\n", cfg.Apps[key].Name, res.Effective, err)
-				} else {
-					fmt.Printf("%s -> %s (rule saved).\n", cfg.Apps[key].Name, res.Effective)
-				}
+				fmt.Printf("%s -> %s (rule saved).\n", name, res.Effective)
 			}
 		}
 	case "ondown":
@@ -433,13 +390,9 @@ func consoleCommand(eng *engine.Engine, line string) bool {
 			fmt.Println("usage: ondown <app> block|fallback")
 			return false
 		}
-		key := config.AppKey(f[1])
 		d, err := engine.ParseOnDrop(f[2])
 		if err == nil {
-			err = eng.SetOnDrop(key, d)
-		}
-		if err == nil {
-			err = saveRule(key, func(a *config.App) { a.OnNetworkDown = d.String() })
+			err = run.SetOnDrop(f[1], d)
 		}
 		if err != nil {
 			fmt.Println("error:", err)

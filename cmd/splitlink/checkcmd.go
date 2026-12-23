@@ -10,11 +10,10 @@ import (
 	"strings"
 	"syscall"
 
-	"golang.org/x/sys/windows"
-
 	"splitlink/internal/config"
 	"splitlink/internal/engine"
 	"splitlink/internal/netinfo"
+	"splitlink/internal/rules"
 )
 
 // pickNetworks resolves the named networks, or every connected network
@@ -35,9 +34,9 @@ func pickNetworks(names []string, adapters []netinfo.Adapter, cfg *config.Config
 	var out []netinfo.Adapter
 	seen := map[string]bool{}
 	for _, n := range names {
-		a, err := resolveNetwork(n, adapters, cfg)
+		a, err := rules.ResolveNetwork(n, adapters, cfg)
 		if err != nil {
-			known, ok := resolveKnown(n, cfg)
+			known, ok := rules.ResolveKnown(n, cfg)
 			if !ok {
 				return nil, err
 			}
@@ -49,28 +48,6 @@ func pickNetworks(names []string, adapters []netinfo.Adapter, cfg *config.Config
 		}
 	}
 	return out, nil
-}
-
-// resolveKnown finds a network that is not connected now (a phone tether's
-// adapter disappears when unplugged) among networks SplitLink has seen
-// before, by nickname, last adapter name or GUID.
-func resolveKnown(arg string, cfg *config.Config) (netinfo.Adapter, bool) {
-	norm := strings.ToUpper(strings.Trim(strings.TrimSpace(arg), "{}"))
-	var found []netinfo.Adapter
-	for g, n := range cfg.Networks {
-		if strings.Trim(g, "{}") == norm || (n.Nickname != "" && strings.EqualFold(n.Nickname, arg)) || strings.EqualFold(n.LastAlias, arg) {
-			found = append(found, netinfo.Adapter{GUID: g, Alias: n.LastAlias, Description: n.LastDescription})
-		}
-	}
-	if len(found) == 1 {
-		return found[0], true
-	}
-	// A GUID names exactly one adapter even if SplitLink has never seen it.
-	if g, err := windows.GUIDFromString("{" + norm + "}"); err == nil && len(found) == 0 {
-		guid := strings.ToUpper(g.String())
-		return netinfo.Adapter{GUID: guid, Alias: guid}, true
-	}
-	return netinfo.Adapter{}, false
 }
 
 func bytesHuman(b float64) string {
@@ -110,7 +87,7 @@ func cmdCheck(args []string) int {
 	}
 	var nets []engine.Network
 	for _, a := range picked {
-		nets = append(nets, engine.Network{GUID: a.GUID, Name: displayName(a.GUID, a.Alias, cfg)})
+		nets = append(nets, engine.Network{GUID: a.GUID, Name: rules.DisplayName(a.GUID, a.Alias, cfg)})
 	}
 	fmt.Println("Checking each network in turn through a temporary app port routed to it.")
 	fmt.Printf("Uses Cloudflare only: %s, %s, %s", engine.TraceURL, engine.STUNServer, engine.DNSServer)

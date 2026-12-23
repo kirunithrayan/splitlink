@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -99,7 +100,10 @@ type Redirector struct {
 	lock   *netmgr.Lock
 	svc    service
 	config string
+
+	mu     sync.Mutex // held while the service is started, stopped or checked
 	active bool
+	idle   bool // stopped on purpose: Watch leaves it alone
 }
 
 // Open takes control of ProxiFyre. dir holds the state file. If an earlier
@@ -142,8 +146,11 @@ func (r *Redirector) release() {
 }
 
 // Start writes ProxiFyre's configuration and starts its service. The apps'
-// ports must already be open. On an error everything is put back.
+// ports must already be open. A nil config takes control without starting
+// it: there is nothing to redirect yet. On an error everything is put back.
 func (r *Redirector) Start(ctx context.Context, config []byte) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	st, err := r.svc.State()
 	if err != nil {
 		return err
@@ -165,15 +172,41 @@ func (r *Redirector) Start(ctx context.Context, config []byte) error {
 	if err := writeFile(r.statePath(), b); err != nil {
 		return err
 	}
-	err = writeFile(r.config, config)
-	if err == nil {
-		err = r.run(ctx)
+	if config != nil {
+		err = writeFile(r.config, config)
+		if err == nil {
+			err = r.run(ctx)
+		}
+		if err != nil {
+			return errors.Join(err, r.restore())
+		}
 	}
-	if err != nil {
-		return errors.Join(err, r.restore())
-	}
-	r.active = true
+	r.active, r.idle = true, config == nil
 	return nil
+}
+
+// Reload restarts ProxiFyre with a new configuration, which it reads only
+// when it starts; nil stops it. Until it runs again the managed apps are
+// not redirected. The old configuration is never used again, even if this
+// fails, because it may name a program that is protected now.
+func (r *Redirector) Reload(ctx context.Context, config []byte) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.active {
+		return errors.New("the redirector was not started")
+	}
+	r.idle = true
+	if err := r.stop(); err != nil {
+		return err
+	}
+	if config == nil {
+		return nil
+	}
+	if err := writeFile(r.config, config); err != nil {
+		return err
+	}
+	r.idle = false // from here Watch keeps trying if it does not start
+	return r.run(ctx)
 }
 
 // run starts the service and waits until it says it is running.
@@ -216,32 +249,49 @@ func (r *Redirector) Watch(ctx context.Context, every time.Duration, lost func()
 			return
 		case <-t.C:
 		}
-		st, err := r.svc.State()
-		if err != nil || st == svc.Running || st == svc.StartPending {
-			continue
-		}
-		if since.IsZero() {
-			since = time.Now()
-			lost()
-		}
-		if st != svc.Stopped {
-			continue
-		}
-		if err := r.run(ctx); err != nil {
-			if ctx.Err() == nil {
-				r.Logf("restarting the redirector failed: %v", err)
-			}
-			continue
-		}
-		back(time.Since(since))
-		since = time.Time{}
+		r.check(ctx, &since, lost, back)
 	}
+}
+
+// check is one look of Watch. since is when the service was found stopped.
+func (r *Redirector) check(ctx context.Context, since *time.Time, lost func(), back func(gap time.Duration)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.idle {
+		*since = time.Time{}
+		return
+	}
+	st, err := r.svc.State()
+	if err != nil || st == svc.StartPending {
+		return
+	}
+	if st == svc.Running {
+		*since = time.Time{} // a reload started it meanwhile
+		return
+	}
+	if since.IsZero() {
+		*since = time.Now()
+		lost()
+	}
+	if st != svc.Stopped {
+		return
+	}
+	if err := r.run(ctx); err != nil {
+		if ctx.Err() == nil {
+			r.Logf("restarting the redirector failed: %v", err)
+		}
+		return
+	}
+	back(time.Since(*since))
+	*since = time.Time{}
 }
 
 // Close stops the service, puts ProxiFyre's own configuration back and
 // gives up control. Managed apps use the default network directly after
 // this. Call it before closing the apps' ports.
 func (r *Redirector) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	defer r.release()
 	if !r.active {
 		return nil

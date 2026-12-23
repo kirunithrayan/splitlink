@@ -3,12 +3,17 @@
 package protect
 
 import (
+	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
+
+	"splitlink/internal/config"
 )
 
 // Process is one running program.
@@ -49,59 +54,140 @@ func imagePath(pid uint32) string {
 	return windows.UTF16ToString(buf[:n])
 }
 
-// App says why a managed app must not be redirected, or "". match is what
-// the app's rule holds: a file name, a full path, or a path with
-// wildcards. located is false if the program could not be found on disk,
-// so only its name could be checked.
-func (l *List) App(match string) (reason string, located bool) {
-	if r := l.Program(filepath.Base(match)); r != "" {
-		return r, true
+// Verdict is what Check found out about a managed app.
+type Verdict struct {
+	// Reason says why the app must not be redirected, or is "".
+	Reason string
+	// Programs may be redirected: their folders have been checked. Each is
+	// a full path, or the rule's own pattern. It is empty if the program
+	// was not found, because an anti-cheat next to it would be missed.
+	Programs []string
+	// Located is false if no copy of the program was found.
+	Located bool
+}
+
+// Check looks for the programs a rule matches and for anti-cheats near
+// them. match is what the rule holds: a file name, a full path, or a path
+// with wildcards. known are places where a program matched by name was
+// found before. A file name covers every copy that was found and is not
+// protected; a protected copy is left out.
+func (l *List) Check(match string, known []string) Verdict {
+	if r := l.Program(match); r != "" { // on the list as written
+		return Verdict{Reason: r, Located: true}
 	}
-	paths := map[string]bool{}
-	if filepath.IsAbs(match) && !strings.Contains(match, "**") {
-		found, _ := filepath.Glob(match) // also handles a path without wildcards
-		for _, p := range found {
-			paths[p] = true
+	var clean []string
+	reason := ""
+	paths := locate(match, known)
+	for _, p := range paths {
+		if r := l.Program(p); r == "" {
+			clean = append(clean, p)
+		} else if reason == "" {
+			reason = r
 		}
 	}
-	procs, _ := Processes(func(name string) bool {
-		ok, _ := filepath.Match(strings.ToLower(filepath.Base(match)), strings.ToLower(name))
-		return ok
-	})
+	v := Verdict{Located: len(paths) > 0}
+	switch {
+	case !filepath.IsAbs(match):
+		v.Programs = clean
+		if len(clean) == 0 {
+			v.Reason = reason
+		}
+	case reason != "":
+		v.Reason = reason
+	case v.Located || !strings.ContainsAny(match, "*?"):
+		v.Programs = []string{match}
+	}
+	return v
+}
+
+// App is Check for callers that only need to know whether an app may be
+// managed.
+func (l *List) App(match string) (reason string, located bool) {
+	v := l.Check(match, nil)
+	return v.Reason, v.Located
+}
+
+// locate returns the existing programs a rule matches, sorted: those on
+// disk where match says, running ones, and for a bare file name also those
+// in known, on the PATH and registered with Windows ("App Paths").
+func locate(match string, known []string) []string {
+	paths := map[string]string{}
+	try := func(p string) {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() && config.Matches(match, p) {
+			// Windows spells one path in several ways (C:\WINDOWS and
+			// C:\Windows). The first spelling stays, so that known
+			// programs do not look new.
+			if key := strings.ToLower(p); paths[key] == "" {
+				paths[key] = p
+			}
+		}
+	}
+	if filepath.IsAbs(match) {
+		found, _ := filepath.Glob(match)
+		for _, p := range append(found, match) { // Glob misses names with [ ]
+			try(p)
+		}
+	} else {
+		for _, p := range known {
+			try(p)
+		}
+		for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+			if filepath.IsAbs(dir) {
+				try(filepath.Join(dir, match))
+			}
+		}
+		for _, root := range []registry.Key{registry.CURRENT_USER, registry.LOCAL_MACHINE} {
+			k, err := registry.OpenKey(root, `SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\`+match, registry.QUERY_VALUE)
+			if err != nil {
+				continue
+			}
+			if p, _, err := k.GetStringValue(""); err == nil {
+				if long, err := registry.ExpandString(strings.Trim(p, `"`)); err == nil {
+					try(long)
+				}
+			}
+			k.Close()
+		}
+	}
+	procs, _ := Processes(func(name string) bool { return strings.EqualFold(name, filepath.Base(match)) })
 	for _, p := range procs {
 		if p.Path != "" {
-			paths[p.Path] = true
+			try(p.Path)
 		}
 	}
-	sorted := make([]string, 0, len(paths))
-	for p := range paths {
-		sorted = append(sorted, p)
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		out = append(out, p)
 	}
-	sort.Strings(sorted)
-	for _, p := range sorted {
-		if r := l.Program(p); r != "" {
-			return r, true
-		}
-	}
-	return "", len(paths) > 0
+	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i]) < strings.ToLower(out[j]) })
+	return out
 }
 
 // Running names the anti-cheats and protected programs running now.
 func (l *List) Running() []string {
 	seen := map[string]bool{}
-	names := map[string]string{}
-	for _, p := range l.Programs {
-		names[strings.ToLower(p)] = p
-	}
+	antiCheats, programs := map[string]string{}, map[string]bool{}
 	for p, ac := range l.AntiCheatProcesses {
-		names[strings.ToLower(p)] = ac
+		antiCheats[strings.ToLower(p)] = ac
 	}
-	Processes(func(name string) bool {
-		if n, ok := names[strings.ToLower(name)]; ok {
-			seen[n] = true
+	for _, p := range l.Programs {
+		programs[strings.ToLower(filepath.Base(p))] = true
+	}
+	procs, _ := Processes(func(name string) bool {
+		if ac, ok := antiCheats[strings.ToLower(name)]; ok {
+			seen[ac] = true
 		}
-		return false
+		return programs[strings.ToLower(name)]
 	})
+	for _, p := range procs {
+		at := p.Path
+		if at == "" {
+			at = p.Name
+		}
+		if slices.ContainsFunc(l.Programs, func(e string) bool { return config.Matches(e, at) }) {
+			seen[p.Name] = true
+		}
+	}
 	out := make([]string, 0, len(seen))
 	for n := range seen {
 		out = append(out, n)

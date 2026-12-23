@@ -51,7 +51,9 @@ through any connected network, and switches it live at any time. Go (module
    incoming voice was measured (Discord's log showed nobody else in the call).
    The user chose to skip a repeat. Do not claim incoming call audio works
    until it is measured: watch `status`, UDP DOWN.
-4. Rules engine, protected apps and profiles.
+4. Rules engine and protected apps. DONE (2026-12-23): `splitlink protect`,
+   `splitlink rules`, live rule changes. No profiles: the user dropped them on
+   2026-12-23, so leave them out of the UI, tray and hotkeys too.
 5. Windows service and named pipe, tested without the UI.
 6. Desktop app and tray.
 7. Installer. Test install, reboot, crash recovery and uninstall.
@@ -89,9 +91,28 @@ Do not start the UI until Phase 3 is proven to work.
   firewall block for that gap is still to do. If SplitLink itself dies, its
   apps have no internet until `splitlink restore`.
 - Never use ProxiFyre's `includeChildren`: a managed launcher starts games.
+- `internal/rules.Runner` keeps the engine and redirector in step with
+  `config.json` (looked at every 0.5 s, used once it stops changing). It is
+  what the Phase 5 service should run. A broken file never changes the rules
+  and is never saved over.
+- Only programs whose folder was checked for an anti-cheat are given to
+  ProxiFyre, always as full paths. A rule with a bare file name covers the
+  copies that were found (`foundAt`); others join when seen running. Before
+  this, a game added by name was proxied for 1.3 s until it was noticed. A
+  path with `*` is passed on as it is: a new folder it matches is checked
+  within 2 s of its program running, so `CheckApp` refuses a bare `*` in
+  folders that hold many programs.
+- Compare paths without case: the PATH, the registry and running programs
+  spell one path differently, and a "new" program restarts ProxiFyre.
+- Do not repeat `TestFiftySwitchesNoLeaks` dozens of times at once: it uses up
+  Windows' 16,384 temporary ports for two minutes and then everything fails.
+- Adding or removing a managed app restarts ProxiFyre: 1.4 to 3.3 s measured,
+  in which managed apps use the default network. The firewall block planned
+  for a ProxiFyre crash should cover this too.
 - A switch resets TCP connections and moves UDP sessions in place (new
   outbound sockets, same session towards the app). Closing them instead
   leaves ProxiFyre's dead session in place for seconds.
-- Redirect test: `go test -tags admin -run TestAdminRedirect ./cmd/splitlink/`
-  (elevated, about 65 s, needs both networks and no protected game running).
+- Redirect tests: `go test -tags admin -run 'TestAdminRedirect|TestAdminRules'
+  ./cmd/splitlink/` (elevated, about 65 s each, need both networks and no
+  protected game running).
 - Live tests share adapter counters: never run two of them at the same time.

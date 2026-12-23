@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,8 +19,8 @@ import (
 
 func TestBuildConfig(t *testing.T) {
 	b, err := BuildConfig([]App{
-		{Name: "Chat", Match: `C:\Users\*\Chat\app-*\Chat.exe`, Port: 10801},
-		{Name: "Browser", Match: "browser.exe", Port: 10802},
+		{Name: "Chat", Programs: []string{`C:\Users\*\Chat\app-*\Chat.exe`}, Port: 10801},
+		{Name: "Browser", Programs: []string{`C:\B\browser.exe`, `D:\B\browser.exe`}, Port: 10802},
 	}, []string{"cod.exe", `C:\SplitLink\splitlink.exe`}, "Error")
 	if err != nil {
 		t.Fatal(err)
@@ -29,7 +30,7 @@ func TestBuildConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(c.Proxies) != 2 || c.Proxies[0].Endpoint != "127.0.0.1:10801" || c.Proxies[1].Endpoint != "127.0.0.1:10802" ||
-		c.Proxies[0].AppNames[0] != `C:\Users\*\Chat\app-*\Chat.exe` {
+		len(c.Proxies[1].AppNames) != 2 || c.Proxies[0].AppNames[0] != `C:\Users\*\Chat\app-*\Chat.exe` {
 		t.Errorf("rules: %+v", c.Proxies)
 	}
 	if len(c.Excludes) != 2 || c.Excludes[0] != `**\cod.exe` || c.Excludes[1] != `C:\SplitLink\splitlink.exe` {
@@ -38,7 +39,7 @@ func TestBuildConfig(t *testing.T) {
 	if strings.Contains(string(b), "includeChildren") {
 		t.Error("child processes must never be redirected along with a managed app")
 	}
-	for _, bad := range [][]App{nil, {{Name: "x", Match: " ", Port: 1}}, {{Name: "x", Match: "x.exe"}}} {
+	for _, bad := range [][]App{nil, {{Name: "x", Port: 1}}, {{Name: "x", Programs: []string{""}, Port: 1}}, {{Name: "x", Programs: []string{"x.exe"}, Port: 1}}, {{Name: "x", Programs: []string{`C:\x.exe`}}}} {
 		if _, err := BuildConfig(bad, nil, "Error"); err == nil {
 			t.Errorf("%+v was accepted", bad)
 		}
@@ -217,5 +218,82 @@ func TestWatchReportsAndRestarts(t *testing.T) {
 	}
 	if f.starts != 2 {
 		t.Errorf("the service was started %d times, want 2", f.starts)
+	}
+}
+
+// eventually waits for something Watch does in the background.
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); !ok(); time.Sleep(2 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("never happened: %s", what)
+		}
+	}
+}
+
+func TestReload(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "app-config.json")
+	os.WriteFile(cfg, []byte("theirs"), 0o644)
+	var ran []string
+	f := &fakeService{state: svc.Stopped}
+	f.onStart = func() { ran = append(ran, read(t, cfg)) }
+	runs := func() string { f.mu.Lock(); defer f.mu.Unlock(); return strings.Join(ran, " ") }
+	r, _, err := openWith(filepath.Join(dir, "state"), f, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := r.Reload(ctx, []byte("x")); err == nil {
+		t.Error("Reload before Start was accepted")
+	}
+	if err := r.Start(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	var lost atomic.Int32
+	done := make(chan struct{})
+	go func() {
+		r.Watch(ctx, time.Millisecond, func() { lost.Add(1) }, func(time.Duration) {})
+		close(done)
+	}()
+	time.Sleep(20 * time.Millisecond)
+	if st, _ := f.State(); st != svc.Stopped || runs() != "" || lost.Load() != 0 {
+		t.Fatalf("with nothing to redirect: state %v, runs %q, lost %d", st, runs(), lost.Load())
+	}
+	for _, c := range []string{"one", "two"} {
+		if err := r.Reload(ctx, []byte(c)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(20 * time.Millisecond)
+	if runs() != "one two" || lost.Load() != 0 {
+		t.Errorf("ran %q, reported lost %d times", runs(), lost.Load())
+	}
+
+	// A start that fails is retried with the new configuration only.
+	f.mu.Lock()
+	f.failWith = errors.New("busy")
+	f.mu.Unlock()
+	if err := r.Reload(ctx, []byte("three")); err == nil {
+		t.Error("a failed start was not reported")
+	}
+	eventually(t, "loss reported", func() bool { return lost.Load() == 1 })
+	f.mu.Lock()
+	f.failWith = nil
+	f.mu.Unlock()
+	eventually(t, "started again", func() bool { return runs() == "one two three" })
+
+	if err := r.Reload(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if st, _ := f.State(); st != svc.Stopped || lost.Load() != 1 {
+		t.Errorf("stopped on purpose: state %v, lost %d", st, lost.Load())
+	}
+	cancel()
+	<-done
+	if err := r.Close(); err != nil || read(t, cfg) != "theirs" {
+		t.Errorf("Close: %v, configuration %q", err, read(t, cfg))
 	}
 }

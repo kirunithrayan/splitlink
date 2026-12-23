@@ -1,17 +1,21 @@
 // Package config stores user settings in a readable JSON file: network
 // nicknames (by interface GUID) and managed apps with their fixed proxy
-// ports and routes. Phase 4 grows the app rules into profiles.
+// ports and routes.
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Network is what SplitLink remembers about one adapter, keyed by its
@@ -34,7 +38,10 @@ type App struct {
 	// path may have * and ? in its folder names, for programs whose folder
 	// changes with every update.
 	Match string `json:"match"`
-	Port  uint16 `json:"port"`
+	// FoundAt is where SplitLink has found and checked the program, if
+	// Match is only a file name. Only these copies are redirected.
+	FoundAt []string `json:"foundAt,omitempty"`
+	Port    uint16   `json:"port"`
 	// Route is "default", "block" or a network's interface GUID.
 	Route string `json:"route"`
 	// OnNetworkDown is "block" (the default) or "fallback".
@@ -47,6 +54,18 @@ type Config struct {
 	Networks map[string]*Network `json:"networks"`
 	// Apps is keyed by the app's name in lower case.
 	Apps map[string]*App `json:"apps,omitempty"`
+	// Protected holds the user's changes to the list of programs that are
+	// never redirected (the list itself comes with SplitLink).
+	Protected Protected `json:"protected,omitzero"`
+}
+
+// Protected entries are file names ("game.exe") or full paths, whose
+// folder names may hold wildcards.
+type Protected struct {
+	// Add are programs the user protected.
+	Add []string `json:"add,omitempty"`
+	// Remove are names on SplitLink's own list the user took off it.
+	Remove []string `json:"remove,omitempty"`
 }
 
 // FirstAppPort is where app port assignment starts.
@@ -56,14 +75,18 @@ const FirstAppPort = 10801
 func Load(path string) (*Config, error) {
 	c := &Config{Version: 1, Networks: map[string]*Network{}, Apps: map[string]*App{}}
 	b, err := os.ReadFile(path)
+	for try := 0; try < 20 && err != nil && !errors.Is(err, fs.ErrNotExist); try++ {
+		time.Sleep(20 * time.Millisecond) // it may be being replaced; see Save
+		b, err = os.ReadFile(path)
+	}
 	if errors.Is(err, fs.ErrNotExist) {
 		return c, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(b, c); err != nil {
-		return nil, fmt.Errorf("%s is not valid JSON: %w", path, err)
+	if err := decode(b, c); err != nil {
+		return nil, fmt.Errorf("%s has a mistake in it: %w", path, err)
 	}
 	if c.Networks == nil {
 		c.Networks = map[string]*Network{}
@@ -73,6 +96,39 @@ func Load(path string) (*Config, error) {
 	}
 	return c, nil
 }
+
+// decode reads JSON strictly: people edit this file, and a misspelt key
+// must not be ignored silently and then lost at the next save.
+func decode(b []byte, into any) error {
+	b = bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")) // some editors add a BOM
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	err := dec.Decode(into)
+	if err == nil {
+		if _, more := dec.Token(); more != io.EOF {
+			return errors.New("there is extra text after the closing }")
+		}
+		return nil
+	}
+	at := int64(-1)
+	var syn *json.SyntaxError
+	var typ *json.UnmarshalTypeError
+	switch {
+	case errors.As(err, &syn):
+		at = syn.Offset
+	case errors.As(err, &typ):
+		at = typ.Offset
+	case errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF):
+		return fmt.Errorf("line %d: it ends too early", 1+bytes.Count(bytes.TrimSpace(b), []byte("\n")))
+	}
+	if at >= 0 && at <= int64(len(b)) {
+		return fmt.Errorf("line %d: %w", 1+bytes.Count(b[:at], []byte("\n")), err)
+	}
+	return err
+}
+
+// Decode reads another of SplitLink's files with the same strictness.
+func Decode(b []byte, into any) error { return decode(b, into) }
 
 // Save writes path atomically.
 func (c *Config) Save(path string) error {
@@ -87,7 +143,18 @@ func (c *Config) Save(path string) error {
 	if err := os.WriteFile(tmp, append(b, '\n'), 0o644); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	// Windows refuses to replace a file while someone reads it, and a
+	// running engine reads this one when it changes.
+	for try := 0; ; try++ {
+		if err = os.Rename(tmp, path); err == nil {
+			return nil
+		}
+		if try == 20 {
+			os.Remove(tmp)
+			return err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // Nickname returns the nickname for a GUID ("" if none).
@@ -176,10 +243,8 @@ func (c *Config) AddApp(name, match string, free func(uint16) bool) (*App, error
 		return nil, errors.New("an app needs a name")
 	case c.Apps[key] != nil:
 		return nil, fmt.Errorf("an app called %q is already managed", name)
-	case !strings.HasSuffix(strings.ToLower(match), ".exe"):
-		return nil, fmt.Errorf("%q is not an .exe name or path", match)
 	}
-	if err := checkMatch(match); err != nil {
+	if err := CheckApp(match); err != nil {
 		return nil, err
 	}
 	for _, a := range c.Apps {
@@ -187,6 +252,13 @@ func (c *Config) AddApp(name, match string, free func(uint16) bool) (*App, error
 			return nil, fmt.Errorf("%s is already managed as %q", match, a.Name)
 		}
 	}
+	a := &App{Name: name, Match: match, Port: c.nextPort(free), Route: "default"}
+	c.Apps[key] = a
+	return a, nil
+}
+
+// nextPort is the lowest port from FirstAppPort that no app has.
+func (c *Config) nextPort(free func(uint16) bool) uint16 {
 	used := map[uint16]bool{}
 	for _, a := range c.Apps {
 		used[a.Port] = true
@@ -195,17 +267,117 @@ func (c *Config) AddApp(name, match string, free func(uint16) bool) (*App, error
 	for used[p] || (free != nil && !free(p)) {
 		p++
 	}
-	a := &App{Name: name, Match: match, Port: p, Route: "default"}
-	c.Apps[key] = a
-	return a, nil
+	return p
 }
 
-// checkMatch keeps a rule to one program: a file name, or a full path whose
+// Normalize checks a file that a person may have edited. It gives apps
+// without a port one (changed is then true, and the file should be saved
+// so the port stays) and files each app under its own name. On an error
+// the file must not be used.
+func (c *Config) Normalize(free func(uint16) bool) (changed bool, err error) {
+	networks, names := map[string]*Network{}, map[string]bool{}
+	for k, n := range c.Networks {
+		guid := strings.ToUpper(k)
+		if len(k) != 38 || k[0] != '{' || k[37] != '}' {
+			return false, fmt.Errorf("networks: %q is not a network's GUID", k)
+		}
+		if n == nil || networks[guid] != nil {
+			return false, fmt.Errorf("networks: %s is empty or there twice", k)
+		}
+		if nick := strings.ToLower(n.Nickname); nick != "" {
+			if names[nick] {
+				return false, fmt.Errorf("networks: two are called %q", n.Nickname)
+			}
+			names[nick] = true
+		}
+		networks[guid], changed = n, changed || guid != k
+	}
+	c.Networks = networks
+	apps, matches, ports := map[string]*App{}, map[string]string{}, map[uint16]string{}
+	for _, k := range c.AppKeys() {
+		a := c.Apps[k]
+		if a == nil {
+			return false, fmt.Errorf("app %q is empty", k)
+		}
+		if strings.TrimSpace(a.Name) == "" {
+			a.Name, changed = k, true
+		}
+		key := AppKey(a.Name)
+		if apps[key] != nil {
+			return false, fmt.Errorf("two apps are called %q", a.Name)
+		}
+		if err := CheckApp(a.Match); err != nil {
+			return false, fmt.Errorf("%s: %w", a.Name, err)
+		}
+		if other, dup := matches[strings.ToLower(a.Match)]; dup {
+			return false, fmt.Errorf("%s and %s both match %s", other, a.Name, a.Match)
+		}
+		if other, dup := ports[a.Port]; dup && a.Port != 0 {
+			return false, fmt.Errorf("%s and %s have the same port %d", other, a.Name, a.Port)
+		}
+		if a.Port != 0 && a.Port < 1024 {
+			return false, fmt.Errorf("%s: port %d is reserved for Windows; use one from 1024", a.Name, a.Port)
+		}
+		found := slices.DeleteFunc(slices.Clone(a.FoundAt), func(p string) bool {
+			return filepath.IsAbs(a.Match) || !filepath.IsAbs(p) || CheckMatch(p) != nil || strings.ContainsAny(p, "*?") || !Matches(a.Match, p)
+		})
+		if len(found) != len(a.FoundAt) { // e.g. Match was edited
+			a.FoundAt, changed = found, true
+		}
+		changed = changed || key != k
+		apps[key], matches[strings.ToLower(a.Match)], ports[a.Port] = a, a.Name, a.Name
+	}
+	c.Apps = apps
+	for _, k := range c.AppKeys() {
+		if a := c.Apps[k]; a.Port == 0 {
+			a.Port, changed = c.nextPort(free), true
+		}
+	}
+	for _, e := range append(append([]string{}, c.Protected.Add...), c.Protected.Remove...) {
+		if err := CheckMatch(e); err != nil {
+			return false, fmt.Errorf("protected list: %w", err)
+		}
+	}
+	return changed, nil
+}
+
+// Clone returns an independent copy.
+func (c *Config) Clone() *Config {
+	n := &Config{Version: c.Version, Networks: map[string]*Network{}, Apps: map[string]*App{}}
+	for k, v := range c.Networks {
+		w := *v
+		n.Networks[k] = &w
+	}
+	for k, v := range c.Apps {
+		w := *v
+		w.FoundAt = slices.Clone(v.FoundAt)
+		n.Apps[k] = &w
+	}
+	n.Protected.Add = append([]string(nil), c.Protected.Add...)
+	n.Protected.Remove = append([]string(nil), c.Protected.Remove...)
+	return n
+}
+
+// Matches reports whether the program at path (a full path, or a file name
+// if that is all that is known) is the one match describes. Like Windows,
+// it ignores case; a * stays within one folder name.
+func Matches(match, path string) bool {
+	m, p := strings.ToLower(match), strings.ToLower(path)
+	if !filepath.IsAbs(match) {
+		return m == filepath.Base(p)
+	}
+	ok, err := filepath.Match(m, p)
+	return m == p || err == nil && ok
+}
+
+// CheckMatch keeps a rule to one program: a file name, or a full path whose
 // folder names may hold wildcards. Broader patterns could catch programs
 // that must not be redirected.
-func checkMatch(match string) error {
+func CheckMatch(match string) error {
 	base := filepath.Base(match)
 	switch {
+	case !strings.HasSuffix(strings.ToLower(match), ".exe"):
+		return fmt.Errorf("%q is not an .exe name or path", match)
 	case strings.ContainsAny(match, `/"<>|`):
 		return fmt.Errorf("%q has characters a Windows path cannot have", match)
 	case strings.ContainsAny(base, "*?"):
@@ -216,6 +388,39 @@ func checkMatch(match string) error {
 		return fmt.Errorf("%q: give the full path, starting with the drive", match)
 	case strings.EqualFold(base, "splitlink.exe") || strings.EqualFold(base, "proxifyre.exe"):
 		return fmt.Errorf("%s is part of SplitLink's own routing and cannot be managed", base)
+	}
+	return nil
+}
+
+var sharedFolders = map[string]bool{
+	"program files": true, "program files (x86)": true, "windowsapps": true,
+	"common": true, "steamapps": true, "epic games": true, "games": true,
+	"xboxgames": true, "ea games": true, "gog games": true,
+	"riot games": true, "ubisoft": true,
+	"users": true, "appdata": true, "local": true, "roaming": true,
+	"programs": true, "desktop": true, "downloads": true, "documents": true,
+	"windows": true, "system32": true, "temp": true,
+}
+
+// SharedFolder reports whether a folder of that name usually holds many
+// unrelated programs, so that what is in it says nothing about one of them.
+func SharedFolder(name string) bool { return sharedFolders[strings.ToLower(name)] }
+
+// CheckApp is CheckMatch for a program to manage. It also refuses a folder
+// written as just * where many programs live: that would match a game
+// installed later. The folder of a Windows user may be written that way.
+func CheckApp(match string) error {
+	if err := CheckMatch(match); err != nil {
+		return err
+	}
+	for dir := filepath.Dir(match); filepath.IsAbs(match) && filepath.Dir(dir) != dir; dir = filepath.Dir(dir) {
+		if strings.Trim(filepath.Base(dir), "*?.") != "" {
+			continue
+		}
+		parent := filepath.Dir(dir)
+		if filepath.Dir(parent) == parent || SharedFolder(filepath.Base(parent)) && !strings.EqualFold(filepath.Base(parent), "users") {
+			return fmt.Errorf("%q would match any program folder in %s, also a game you install later; write at least the start of the folder's name", match, parent)
+		}
 	}
 	return nil
 }

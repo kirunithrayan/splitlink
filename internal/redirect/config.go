@@ -8,16 +8,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 )
 
 // App is one program to redirect.
 type App struct {
 	Name string
-	// Match is a file name ("chat.exe"), a full path, or a full path with
-	// * or ? in its folder names.
-	Match string
-	Port  uint16
+	// Programs are full paths, which may have * or ? in their folder
+	// names.
+	Programs []string
+	Port     uint16
 }
 
 type pfRule struct {
@@ -53,15 +54,21 @@ func BuildConfig(apps []App, never []string, logLevel string) ([]byte, error) {
 	}
 	c := pfConfig{LogLevel: logLevel, BypassLan: true, Excludes: []string{}}
 	for _, a := range apps {
-		if strings.TrimSpace(a.Match) == "" {
-			// ProxiFyre reads an empty name as "every program".
+		if len(a.Programs) == 0 {
 			return nil, fmt.Errorf("%s has no program to match", a.Name)
+		}
+		for _, p := range a.Programs {
+			// A bare name could match a program nobody has checked, and an
+			// empty one means "every program" to ProxiFyre.
+			if !filepath.IsAbs(p) {
+				return nil, fmt.Errorf("%s: %q is not a full path", a.Name, p)
+			}
 		}
 		if a.Port == 0 {
 			return nil, fmt.Errorf("%s has no port", a.Name)
 		}
 		c.Proxies = append(c.Proxies, pfRule{
-			AppNames:  []string{a.Match},
+			AppNames:  a.Programs,
 			Endpoint:  fmt.Sprintf("127.0.0.1:%d", a.Port),
 			Transport: "TCP",
 			Protocols: []string{"TCP", "UDP"},

@@ -11,8 +11,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+
+	"splitlink/internal/config"
 )
 
 //go:embed protected.json
@@ -21,7 +24,8 @@ var shipped []byte
 // List is what SplitLink knows about protected programs. All names are
 // compared without regard to case.
 type List struct {
-	// Programs are executable names that are always protected.
+	// Programs are always protected: executable names, or full paths whose
+	// folder names may hold wildcards.
 	Programs []string `json:"programs"`
 	// AntiCheatFiles maps the start of a file or folder name to the
 	// anti-cheat it belongs to.
@@ -39,12 +43,33 @@ func Shipped() *List {
 	return l
 }
 
+// With returns the list with the user's changes: programs they protected,
+// and names they took off. Taking a name off does not switch off the
+// search for anti-cheat files, so a game that has one stays protected.
+func (l *List) With(add, remove []string) *List {
+	n := &List{AntiCheatFiles: l.AntiCheatFiles, AntiCheatProcesses: l.AntiCheatProcesses}
+	has := func(list []string, s string) bool {
+		return slices.ContainsFunc(list, func(e string) bool { return strings.EqualFold(e, s) })
+	}
+	for _, p := range l.Programs {
+		if !has(remove, p) {
+			n.Programs = append(n.Programs, p)
+		}
+	}
+	for _, p := range add {
+		if !has(n.Programs, p) {
+			n.Programs = append(n.Programs, p)
+		}
+	}
+	return n
+}
+
 // Program says why an executable is protected, or "" if nothing suggests
-// it. path may be a bare file name; then only the name list is used.
+// it. path may be a bare file name; then only the names are used.
 func (l *List) Program(path string) string {
 	base := filepath.Base(path)
 	for _, p := range l.Programs {
-		if strings.EqualFold(p, base) {
+		if config.Matches(p, path) {
 			return base + " is on the protected list"
 		}
 	}
@@ -57,18 +82,6 @@ func (l *List) Program(path string) string {
 	return ""
 }
 
-// Folders that hold many unrelated programs: the search for a game's own
-// folder stops below them.
-var containers = map[string]bool{
-	"program files": true, "program files (x86)": true, "windowsapps": true,
-	"common": true, "steamapps": true, "epic games": true, "games": true,
-	"xboxgames": true, "ea games": true, "gog games": true,
-	"riot games": true, "ubisoft": true,
-	"users": true, "appdata": true, "local": true, "roaming": true,
-	"programs": true, "desktop": true, "downloads": true, "documents": true,
-	"windows": true, "system32": true, "temp": true,
-}
-
 // near looks for anti-cheat files in dir and its parents, up to the
 // program's own top folder.
 func (l *List) near(dir string) (antiCheat, where string) {
@@ -79,7 +92,7 @@ func (l *List) near(dir string) (antiCheat, where string) {
 	sort.Strings(starts)
 	for range 6 {
 		parent := filepath.Dir(dir)
-		if parent == dir || containers[strings.ToLower(filepath.Base(dir))] {
+		if parent == dir || config.SharedFolder(filepath.Base(dir)) {
 			return "", ""
 		}
 		entries, _ := os.ReadDir(dir)

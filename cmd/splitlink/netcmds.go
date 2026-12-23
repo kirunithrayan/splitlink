@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -20,6 +19,7 @@ import (
 	"splitlink/internal/netinfo"
 	"splitlink/internal/netmgr"
 	"splitlink/internal/redirect"
+	"splitlink/internal/rules"
 )
 
 // homeDir is where SplitLink keeps config.json and state\. It is the
@@ -41,58 +41,26 @@ func homeDir() string {
 func stateDir() string   { return filepath.Join(homeDir(), "state") }
 func configPath() string { return filepath.Join(homeDir(), "config.json") }
 
+// loadConfig reads the settings for commands that must work even if the
+// file has a mistake in it, such as restore. They then get empty settings,
+// which saveConfig refuses to write over the user's file.
 func loadConfig() *config.Config {
 	c, err := config.Load(configPath())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "warning:", err)
+		configMistake = err
 		c, _ = config.Load(filepath.Join(os.TempDir(), "splitlink-missing-config.json"))
 	}
 	return c
 }
 
-func displayName(guid, alias string, cfg *config.Config) string {
-	if n := cfg.Nickname(guid); n != "" {
-		return fmt.Sprintf("%s (%s)", n, alias)
-	}
-	return alias
-}
+var configMistake error
 
-// resolveNetwork finds an adapter by GUID, nickname, alias or ifIndex.
-func resolveNetwork(arg string, adapters []netinfo.Adapter, cfg *config.Config) (netinfo.Adapter, error) {
-	norm := strings.ToUpper(strings.Trim(strings.TrimSpace(arg), "{}"))
-	var matches []netinfo.Adapter
-	for _, a := range adapters {
-		if a.Type == "loopback" {
-			continue
-		}
-		if strings.Trim(a.GUID, "{}") == norm {
-			return a, nil
-		}
+func saveConfig(c *config.Config) error {
+	if configMistake != nil {
+		return fmt.Errorf("nothing was saved, so that your settings are not lost: %w", configMistake)
 	}
-	for _, by := range []func(a netinfo.Adapter) bool{
-		func(a netinfo.Adapter) bool { return strings.EqualFold(cfg.Nickname(a.GUID), arg) && arg != "" },
-		func(a netinfo.Adapter) bool { return strings.EqualFold(a.Alias, arg) },
-		func(a netinfo.Adapter) bool { return strconv.FormatUint(uint64(a.IfIndex), 10) == arg },
-	} {
-		for _, a := range adapters {
-			if a.Type != "loopback" && by(a) {
-				matches = append(matches, a)
-			}
-		}
-		if len(matches) == 1 {
-			return matches[0], nil
-		}
-		if len(matches) > 1 {
-			return netinfo.Adapter{}, fmt.Errorf("%q matches more than one adapter; use its GUID", arg)
-		}
-	}
-	var names []string
-	for _, a := range adapters {
-		if a.Up && a.HasInternetGateway() {
-			names = append(names, fmt.Sprintf("%s [%s]", displayName(a.GUID, a.Alias, cfg), a.GUID))
-		}
-	}
-	return netinfo.Adapter{}, fmt.Errorf("no network called %q. Connected networks: %s", arg, strings.Join(names, ", "))
+	return c.Save(configPath())
 }
 
 // splitArgs separates --flags (with their values) from positional
@@ -177,13 +145,13 @@ func cmdDefault(args []string) int {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		return 1
 	}
-	a, err := resolveNetwork(pos[0], snap.Adapters, cfg)
+	a, err := rules.ResolveNetwork(pos[0], snap.Adapters, cfg)
 	if err != nil {
 		m.Close()
 		fmt.Fprintln(os.Stderr, "error:", err)
 		return 1
 	}
-	name := displayName(a.GUID, a.Alias, cfg)
+	name := rules.DisplayName(a.GUID, a.Alias, cfg)
 
 	changes, notes, err := m.Start(a.GUID)
 	if err != nil {
@@ -261,7 +229,7 @@ loop:
 				retarget(m, strings.Join(f[1:], " "), cfg, *keepV6)
 			case "status":
 				if sess := m.Session(); sess != nil {
-					fmt.Printf("Default network: %s.\n", displayName(sess.Target, sess.TargetAlias, cfg))
+					fmt.Printf("Default network: %s.\n", rules.DisplayName(sess.Target, sess.TargetAlias, cfg))
 				}
 			default:
 				fmt.Println(`unknown command; type "set <network>" or "stop"`)
@@ -292,12 +260,12 @@ func retarget(m *netmgr.Manager, arg string, cfg *config.Config, keepV6 bool) {
 		fmt.Println("error:", err)
 		return
 	}
-	a, err := resolveNetwork(arg, snap.Adapters, cfg)
+	a, err := rules.ResolveNetwork(arg, snap.Adapters, cfg)
 	if err != nil {
 		fmt.Println("error:", err)
 		return
 	}
-	name := displayName(a.GUID, a.Alias, cfg)
+	name := rules.DisplayName(a.GUID, a.Alias, cfg)
 	changes, notes, err := m.Retarget(a.GUID)
 	if err != nil {
 		fmt.Println("WARNING:", err)
@@ -429,7 +397,7 @@ func cmdStatus(args []string) int {
 		fmt.Println("No SplitLink session: Windows chooses the default network by itself.")
 	case busy:
 		fmt.Printf("Session active since %s (pid %d): default network %s.\n",
-			sess.Started.Format("15:04:05"), sess.PID, displayName(sess.Target, sess.TargetAlias, cfg))
+			sess.Started.Format("15:04:05"), sess.PID, rules.DisplayName(sess.Target, sess.TargetAlias, cfg))
 	default:
 		fmt.Printf("A session from %s (pid %d) did not stop cleanly. Its original settings are saved.\n",
 			sess.Started.Format("2006-01-02 15:04:05"), sess.PID)
@@ -474,7 +442,7 @@ func cmdStatus(args []string) int {
 			continue
 		}
 		a := byIdx[idx]
-		fmt.Printf("  %s: %s (source %s)\n", fam, displayName(a.GUID, a.Alias, cfg), src)
+		fmt.Printf("  %s: %s (source %s)\n", fam, rules.DisplayName(a.GUID, a.Alias, cfg), src)
 	}
 	return 0
 }
@@ -525,7 +493,7 @@ func cmdNetwork(args []string) int {
 			fmt.Fprintln(os.Stderr, "usage: splitlink network name <network> <nickname> | splitlink network unname <network>")
 			return 2
 		}
-		a, err := resolveNetwork(args[1], adapters, cfg)
+		a, err := rules.ResolveNetwork(args[1], adapters, cfg)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "error:", err)
 			return 1
@@ -538,7 +506,7 @@ func cmdNetwork(args []string) int {
 			fmt.Fprintln(os.Stderr, "error:", err)
 			return 1
 		}
-		if err := cfg.Save(configPath()); err != nil {
+		if err := saveConfig(cfg); err != nil {
 			fmt.Fprintln(os.Stderr, "error:", err)
 			return 1
 		}
