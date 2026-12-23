@@ -122,8 +122,20 @@ func (a *testApp) silence(start time.Time) time.Duration {
 	return longest
 }
 
-// ask runs the client once and returns its lines without the times.
+// ask runs the client and returns its lines without the times. The phone's
+// network sometimes stalls for seconds, so a request that got no answer at
+// all is made once more; an answer over the wrong network never is.
 func ask(t *testing.T, exe string, args ...string) string {
+	t.Helper()
+	got := askOnce(t, exe, args...)
+	if strings.Contains(got, "Client.Timeout exceeded") {
+		t.Logf("%s %v got no answer, asking again: %s", filepath.Base(exe), args, got)
+		got = askOnce(t, exe, args...)
+	}
+	return got
+}
+
+func askOnce(t *testing.T, exe string, args ...string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
@@ -416,6 +428,9 @@ func TestAdminRedirect(t *testing.T) {
 	call.await(t, back, other.ip, 20*time.Second)
 	t.Logf("redirector killed: noticed after %d ms, running again after %d ms; the call saw %v meanwhile",
 		noticed.Milliseconds(), back.Sub(at).Milliseconds(), call.summary(at))
+	if n := call.summary(at)[def.ip]; n > 5 { // 5 are 0.1 s; it is blocked as soon as this is noticed
+		t.Errorf("the call got %d answers over the default network", n)
+	}
 	time.Sleep(time.Second)
 	if got := ask(t, webExe, "who"); got != both(other) {
 		t.Errorf("after the restart the app shows %q, want %q", got, both(other))

@@ -15,6 +15,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"splitlink/internal/api"
 	"splitlink/internal/config"
 	"splitlink/internal/netinfo"
 	"splitlink/internal/netmgr"
@@ -38,29 +39,30 @@ func homeDir() string {
 	return "data"
 }
 
-func stateDir() string   { return filepath.Join(homeDir(), "state") }
-func configPath() string { return filepath.Join(homeDir(), "config.json") }
+func stateDir() string {
+	if withService() {
+		return instance().StateDir()
+	}
+	return filepath.Join(homeDir(), "state")
+}
+
+func configPath() string {
+	if withService() {
+		return instance().RulesFile()
+	}
+	return filepath.Join(homeDir(), "config.json")
+}
 
 // loadConfig reads the settings for commands that must work even if the
 // file has a mistake in it, such as restore. They then get empty settings,
-// which saveConfig refuses to write over the user's file.
+// which must not be saved.
 func loadConfig() *config.Config {
 	c, err := config.Load(configPath())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "warning:", err)
-		configMistake = err
-		c, _ = config.Load(filepath.Join(os.TempDir(), "splitlink-missing-config.json"))
+		c = &config.Config{}
 	}
 	return c
-}
-
-var configMistake error
-
-func saveConfig(c *config.Config) error {
-	if configMistake != nil {
-		return fmt.Errorf("nothing was saved, so that your settings are not lost: %w", configMistake)
-	}
-	return c.Save(configPath())
 }
 
 // splitArgs separates --flags (with their values) from positional
@@ -101,9 +103,15 @@ func printRecovery(w io.Writer, rep *netmgr.RestoreReport) {
 // ---- splitlink default set ----
 
 func cmdDefault(args []string) int {
+	if len(args) > 0 && instance().Running() != 0 && withService() {
+		return serviceDefault(args)
+	}
 	if len(args) == 0 || args[0] != "set" {
 		fmt.Fprintln(os.Stderr, "usage: splitlink default set <network> [--for 30s] [--keep-other-ipv6]")
 		return 2
+	}
+	if refuseNextToService("default", "splitlink default set <network>, without SPLITLINK_HOME") {
+		return 1
 	}
 	flagArgs, pos := splitArgs(args[1:], map[string]bool{"for": true})
 	fs := flag.NewFlagSet("default set", flag.ContinueOnError)
@@ -348,6 +356,10 @@ func cmdRestore(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: splitlink restore")
 		return 2
 	}
+	if withService() && instance().Running() != 0 {
+		fmt.Println("The SplitLink service is running, and what it changed is meant to be so. To put everything back: splitlink stop")
+		return 1
+	}
 	if !needAdmin("Restoring network settings") {
 		return 1
 	}
@@ -383,6 +395,9 @@ func cmdRestore(args []string) int {
 // ---- splitlink status ----
 
 func cmdStatus(args []string) int {
+	if withService() {
+		return serviceStatus()
+	}
 	cfg := loadConfig()
 	sess, err := netmgr.ReadSession(stateDir())
 	if err != nil {
@@ -493,27 +508,18 @@ func cmdNetwork(args []string) int {
 			fmt.Fprintln(os.Stderr, "usage: splitlink network name <network> <nickname> | splitlink network unname <network>")
 			return 2
 		}
-		a, err := rules.ResolveNetwork(args[1], adapters, cfg)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "error:", err)
-			return 1
-		}
 		nick := ""
 		if args[0] == "name" {
 			nick = args[2]
 		}
-		if err := cfg.SetNickname(a.GUID, a.Alias, a.Description, nick); err != nil {
-			fmt.Fprintln(os.Stderr, "error:", err)
-			return 1
-		}
-		if err := saveConfig(cfg); err != nil {
-			fmt.Fprintln(os.Stderr, "error:", err)
-			return 1
+		r, err := request(api.Request{Cmd: api.CmdNameNetwork, Network: args[1], Nickname: nick})
+		if err != nil {
+			return failed(err)
 		}
 		if nick == "" {
-			fmt.Printf("Removed the nickname of %s.\n", a.Alias)
+			fmt.Printf("Removed the nickname of %s.\n", r.Network.Adapter)
 		} else {
-			fmt.Printf("%s (%s) is now called %q. Stored by GUID in %s.\n", a.Alias, a.GUID, nick, configPath())
+			fmt.Printf("%s (%s) is now called %q. Stored by GUID in %s.\n", r.Network.Adapter, r.Network.GUID, nick, configPath())
 		}
 		return 0
 	default:

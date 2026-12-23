@@ -69,6 +69,8 @@ type Engine struct {
 	// NetworkName turns a GUID into a display name (nickname); by default
 	// the adapter's alias.
 	NetworkName func(guid, alias string) string
+	// Adapters lists the networks for Run; by default netinfo.List.
+	Adapters func() ([]netinfo.Adapter, error)
 
 	mu       sync.Mutex
 	apps     map[string]*appState
@@ -99,6 +101,7 @@ func New() *Engine {
 		adapters: map[string]netinfo.Adapter{},
 		known:    map[string]string{},
 
+		Adapters:      netinfo.List,
 		readDefault:   readDefault,
 		reconnectWait: reconnectWait,
 	}
@@ -456,7 +459,7 @@ func (e *Engine) Run(ctx context.Context, every time.Duration) {
 			return
 		case <-t.C:
 		}
-		adapters, err := netinfo.List()
+		adapters, err := e.Adapters()
 		if err != nil {
 			e.Logf("watch: %v", err)
 			continue

@@ -114,11 +114,7 @@ func Open(dir string, logf func(string, ...any)) (*Manager, *RestoreReport, erro
 		return m, nil, nil
 	}
 	rep := m.restore(old)
-	if !rep.Complete {
-		if left, _ := ReadSession(dir); left != nil {
-			m.pending = left.Saved
-		}
-	}
+	m.keepPending(rep)
 	return m, &rep, nil
 }
 
@@ -335,12 +331,57 @@ func (m *Manager) Watch(ctx context.Context, every time.Duration) {
 // Stop restores every saved setting, verifies it, and releases the lock.
 func (m *Manager) Stop() RestoreReport {
 	defer m.lock.Release()
+	return m.Restore()
+}
+
+// Restore puts every saved setting back, verifies it and ends the session,
+// but keeps the lock, so that another session can be started.
+func (m *Manager) Restore() RestoreReport {
 	if m.sess == nil {
 		return RestoreReport{Complete: true}
 	}
 	rep := m.restore(m.sess)
 	m.sess = nil
+	m.keepPending(rep)
 	return rep
+}
+
+// keepPending remembers what a restore could not put back yet.
+func (m *Manager) keepPending(rep RestoreReport) {
+	m.pending = nil
+	if !rep.Complete {
+		if left, _ := ReadSession(m.Dir); left != nil {
+			m.pending = left.Saved
+		}
+	}
+}
+
+// RestorePending tries again what an earlier restore could not finish,
+// once an adapter it was waiting for is connected. ok is false if there was
+// nothing to do.
+func (m *Manager) RestorePending() (rep RestoreReport, ok bool) {
+	if m.sess != nil || len(m.pending) == 0 {
+		return rep, false
+	}
+	snap, err := Read()
+	if err != nil {
+		return rep, false
+	}
+	back := false
+	for g := range m.pending {
+		_, here := snap.Find(g)
+		back = back || here
+	}
+	if !back {
+		return rep, false
+	}
+	left, err := ReadSession(m.Dir)
+	if err != nil || left == nil {
+		return rep, false
+	}
+	rep = m.restore(left)
+	m.keepPending(rep)
+	return rep, true
 }
 
 // restore writes back every saved setting of s, verifies the result from a

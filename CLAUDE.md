@@ -54,7 +54,9 @@ through any connected network, and switches it live at any time. Go (module
 4. Rules engine and protected apps. DONE (2026-12-23): `splitlink protect`,
    `splitlink rules`, live rule changes. No profiles: the user dropped them on
    2026-12-23, so leave them out of the UI, tray and hotkeys too.
-5. Windows service and named pipe, tested without the UI.
+5. Windows service and named pipe, tested without the UI. DONE (2026-12-23):
+   `splitlink service install|uninstall|start|stop|status`, `switch`, `start`,
+   `stop`, `default set|clear`, `log`. Not tested: a reboot (Phase 7).
 6. Desktop app and tray.
 7. Installer. Test install, reboot, crash recovery and uninstall.
 
@@ -74,7 +76,7 @@ Do not start the UI until Phase 3 is proven to work.
   space). `bin\data\manual-restore-original-metrics.ps1` is the safety net.
 - Measured on this machine: `SetIpInterfaceEntry` ignores
   DisableDefaultRoutes (use netsh `ignoredefaultroutes`, read it back with
-  Get-NetIPInterface); the phone tether's IPv6 can open connections that carry
+  `netinfo.IgnoreDefaultRoutes`); the phone tether's IPv6 can open connections that carry
   no data; the tether throttles DNS bursts to 1.1.1.1 and can be as slow as
   0.3 Mbit/s; right after a heavy download its first UDP replies take ~1.7 s
   (queued data, not a switching fault); WiFi packet counters update late, so
@@ -86,14 +88,14 @@ Do not start the UI until Phase 3 is proven to work.
   its service and restores both). It reads its configuration only at start.
   It accepts an app's connection before asking our port, so a refusal by the
   proxy looks to the app like a connection that opened and broke: that is why
-  managed apps get IPv4 only. If it stops, managed apps go straight to the
-  default network until SplitLink restarts it (about 1.7 s measured); a
-  firewall block for that gap is still to do. If SplitLink itself dies, its
-  apps have no internet until `splitlink restore`.
+  managed apps get IPv4 only. If it stops, Windows' firewall blocks managed
+  apps until it runs again (`internal/firewall`, see below). If SplitLink
+  itself dies, its apps have no internet until the service is started again
+  (Windows does that) or, without the service, until `splitlink restore`.
 - Never use ProxiFyre's `includeChildren`: a managed launcher starts games.
 - `internal/rules.Runner` keeps the engine and redirector in step with
   `config.json` (looked at every 0.5 s, used once it stops changing). It is
-  what the Phase 5 service should run. A broken file never changes the rules
+  what the service and `engine` run. A broken file never changes the rules
   and is never saved over.
 - Only programs whose folder was checked for an anti-cheat are given to
   ProxiFyre, always as full paths. A rule with a bare file name covers the
@@ -106,13 +108,39 @@ Do not start the UI until Phase 3 is proven to work.
   spell one path differently, and a "new" program restarts ProxiFyre.
 - Do not repeat `TestFiftySwitchesNoLeaks` dozens of times at once: it uses up
   Windows' 16,384 temporary ports for two minutes and then everything fails.
-- Adding or removing a managed app restarts ProxiFyre: 1.4 to 3.3 s measured,
-  in which managed apps use the default network. The firewall block planned
-  for a ProxiFyre crash should cover this too.
+- Adding or removing a managed app restarts ProxiFyre: 1.4 to 3.3 s measured.
+  Managed apps are blocked for that time, except those whose route is the
+  default network or whose rule allows falling back. Protected programs are
+  never blocked.
+- `internal/firewall` uses a dynamic WFP session: the block ends with the
+  process that made it. So the runner leaves it on after a failed start, and
+  whoever owns the guard decides.
+- The service (`internal/service`): `Core` has no Windows service code and is
+  tested through a real pipe with stand-ins. Its files are in
+  `C:\Program Files\SplitLink` (program) and `C:\ProgramData\SplitLink`
+  (`rules\config.json`, which the user may edit but not replace; `state`;
+  `logs\service.log`). `SPLITLINK_INSTANCE=SplitLinkTest` gives a second
+  installation for tests. With `SPLITLINK_HOME` set, commands never talk to a
+  service.
+- Uninstalling also undoes `splitlink setup`: installing copies its record
+  (`system-changes.json`) from the folder the program was run from.
+- The pipe takes one JSON line per connection (`internal/api` lists every
+  command and which fields it may have). Never add a command that takes a path
+  to read or write, or a program to run: the service is SYSTEM. An import
+  sends the file's content.
+- `rules.Editor` is the only code that carries out rule commands; the service
+  and the command line both use it. The UI should only send `api.Request`s.
+- Start-up order matters: put back what a crash left, then the firewall block,
+  then the pipe, then routing. A status must never wait for a redirector
+  restart (`TestStatusDoesNotWait`).
+- Read Windows' network settings with `[wmisearcher]`, not the Get-Net*
+  commands: 0.6 s instead of 1.8 s, and services get little time at shutdown.
 - A switch resets TCP connections and moves UDP sessions in place (new
   outbound sockets, same session towards the app). Closing them instead
   leaves ProxiFyre's dead session in place for seconds.
-- Redirect tests: `go test -tags admin -run 'TestAdminRedirect|TestAdminRules'
-  ./cmd/splitlink/` (elevated, about 65 s each, need both networks and no
-  protected game running).
+- Redirect tests: `go test -tags admin -run
+  'TestAdminRedirect|TestAdminRules|TestAdminService' ./cmd/splitlink/`
+  (elevated, 65 to 100 s each, need both networks and no protected game
+  running). `TestAdminService` runs the commands as a normal user and must see
+  no answer over the wrong network.
 - Live tests share adapter counters: never run two of them at the same time.

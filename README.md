@@ -8,9 +8,9 @@ them while they're running.
 I'm building it because I wanted to use both connections at once and decide for
 myself which app gets which.
 
-**It isn't finished yet.** Right now it's a command-line tool. It can move
-normal apps that know nothing about proxies, but there's no window, no tray icon
-and no installer.
+**It isn't finished yet.** It runs in the background and can move normal apps
+that know nothing about proxies, but you still control it by typing commands.
+There's no window, no tray icon and no installer.
 
 ## Where it's at
 
@@ -22,6 +22,8 @@ Working:
 - gives each app its own local proxy port, for both TCP and UDP
 - moves one app to another network without touching the others, whether or not
   the app has a proxy setting
+- runs in the background as a Windows service, so it keeps going when you close
+  the window and starts with Windows
 - keeps your rules in one file you can read and edit, and uses changes while
   it's running
 - copies your rules to another PC
@@ -29,8 +31,8 @@ Working:
 
 Still to come:
 
-- running in the background as a Windows service
-- a proper desktop app with a tray icon and an installer
+- a proper desktop app with a tray icon
+- an installer
 
 I tried it on a Discord call. The call stayed connected when I switched networks
 twice, and Discord was back within about three seconds each time. My own voice
@@ -77,6 +79,17 @@ Those are the versions I tested. The driver is free for personal use. Its
 installer also adds the author's certificate to Windows' trusted publishers, and
 uninstalling it doesn't take that out again.
 
+Then open a terminal **as administrator** and install the service:
+
+```powershell
+.\bin\splitlink.exe service install
+```
+
+This copies the program to `C:\Program Files\SplitLink` and starts it. You only
+need administrator rights for this part. After that, normal windows work, but
+only from the Windows account that was signed in when you installed it. If you
+build a newer version later, run the same command again to update it.
+
 ## Picking a network for an app
 
 First, see what your networks are called:
@@ -98,14 +111,7 @@ its folder for an anti-cheat. The full path always works. Some apps, like
 Discord, change folder with every update, so put a `*` in the part that changes:
 `"C:\Users\*\AppData\Local\Discord\app-*\Discord.exe"`.
 
-Now open a terminal **as administrator**, start the engine and leave the window
-open:
-
-```powershell
-.\bin\splitlink.exe engine --redirect
-```
-
-Open a second window and run:
+Now see which network it uses:
 
 ```powershell
 curl.exe https://1.1.1.1/cdn-cgi/trace
@@ -113,32 +119,51 @@ curl.exe https://1.1.1.1/cdn-cgi/trace
 
 Look for the `ip=` line. That's the public address of the network you picked.
 
-Now the fun part. Go back to the engine window and type any of these, then run
-the `curl` command again:
+Now the fun part. Try any of these, then run the `curl` command again:
 
-```text
-switch Curl Ethernet
-switch Curl default
-switch Curl block
+```powershell
+.\bin\splitlink.exe switch Curl Ethernet
+.\bin\splitlink.exe switch Curl default
+.\bin\splitlink.exe switch Curl block
 ```
 
-Only that app is touched. Everything else carries on. SplitLink also tells you
-how long the app took to start receiving again.
+Only that app is touched. Everything else carries on. To move several at once,
+put commas between them: `switch Curl,Discord WiFi`.
 
-If an app was already open when you started the engine, restart it. Until then it
-keeps its old connections.
+`status` shows where every app's traffic goes right now, and `log` shows what
+SplitLink has been doing.
 
-You can also add, change or remove apps from another window while the engine
-runs, for example with `app route Curl Ethernet`. It picks that up in about a
-second.
-
-Don't want the driver? Leave out `--redirect` and you don't need administrator
-rights either, but then you have to point the app's own SOCKS5 setting at the
-port the engine shows.
+If an app was already open when you added it, restart it. Until then it may keep
+its old connections.
 
 If an app's network goes down, the app is blocked until it comes back, so it
 never quietly ends up on the wrong one. If you'd rather it used the default
-network in the meantime, type `ondown Curl fallback`.
+network in the meantime, add `--on-down fallback`:
+
+```powershell
+.\bin\splitlink.exe app route Curl WiFi --on-down fallback
+```
+
+Need everything back to normal for a while? `stop` puts all your settings back
+and leaves Windows alone, even after a restart, until you type `start`.
+
+## Your rules file
+
+`splitlink rules` tells you where it is and checks it for you. With the service
+it's `C:\ProgramData\SplitLink\rules\config.json`. You can open it in Notepad, and
+you can write a network's name in it, like `"route": "WiFi"`. Save it and
+SplitLink uses it about a second later. If you make a mistake, it tells you,
+keeps the rules it had and leaves your file alone.
+
+To take your rules to another PC:
+
+```powershell
+.\bin\splitlink.exe rules export my-rules.json
+.\bin\splitlink.exe rules import my-rules.json
+```
+
+If a network has a different name there, add `--map "WiFi=Wi-Fi 2"`. Importing
+never adds a protected game and never takes anything off your protected list.
 
 ## Protecting your games
 
@@ -158,39 +183,36 @@ you what SplitLink thinks of a program and why.
 You can take a name off the list with `protect remove`, but think twice. If the
 game does use an anti-cheat, redirecting it could get you banned.
 
-## Your rules file
-
-Everything is in `bin\data\config.json`. You can open it in Notepad, and you can
-write a network's name in it, like `"route": "WiFi"`. Save it and the engine uses
-it. If you make a mistake, SplitLink tells you, keeps the rules it had and leaves
-your file alone. `splitlink rules` checks it for you.
-
-To take your rules to another PC:
-
-```powershell
-.\bin\splitlink.exe rules export my-rules.json
-.\bin\splitlink.exe rules import my-rules.json
-```
-
-If a network has a different name there, add `--map "WiFi=Wi-Fi 2"`. Importing
-never adds a protected game and never takes anything off your protected list.
-
 ## Changing the default network
 
-This moves every app you haven't given a rule, so it needs an administrator
-window:
+This moves every app you haven't given a rule, and your protected games too. If
+you're in a match, it may disconnect you.
 
 ```powershell
 .\bin\splitlink.exe default set WiFi
+.\bin\splitlink.exe default clear
 ```
 
-Press Ctrl+C when you're done and your original settings go back. They're saved
-before anything is touched. If SplitLink got closed before it could do that, run
-this:
+The second one lets Windows choose again. Your original settings are saved
+before anything is touched. They go back when you clear it, when the service
+stops and when you uninstall. If the service crashes, Windows starts it again
+and it cleans up first.
+
+## Without the service
+
+You don't have to install it. Open a terminal as administrator, run this and
+leave it open:
 
 ```powershell
-.\bin\splitlink.exe restore
+.\bin\splitlink.exe engine --redirect
 ```
+
+You can type `switch Curl Ethernet` straight into that window. Your rules are
+then in `bin\data\config.json`, and `default set` lasts until you press Ctrl+C.
+
+Don't want the driver either? Leave out `--redirect` and you don't need
+administrator rights, but then you have to point the app's own SOCKS5 setting at
+the port the engine shows.
 
 ## The other commands
 
@@ -199,13 +221,17 @@ this:
 | `diag` | See adapters and routes. Add `--probe` for ping and loss. |
 | `network` | List networks, or name one: `network name <network> <nickname>` |
 | `app` | List your apps, or use `app add`, `app route` and `app remove` |
+| `switch` | Move one or more apps to another network |
 | `protect` | See or change the programs SplitLink never touches |
 | `rules` | Check your rules file, or `rules export` and `rules import` |
-| `engine` | Run the ports and switch apps live. Add `--redirect` to move normal apps (administrator) |
+| `status` | See your networks and where each app's traffic goes |
+| `log` | See what happened. Add `--follow` to keep watching |
+| `stop`, `start` | Put everything back, or use your rules again |
+| `default set`, `default clear` | Choose the default network, or let Windows choose |
+| `service` | `service install`, `uninstall`, `start`, `stop` (administrator) or `status` |
 | `check` | Prove that each network really carries its own traffic |
-| `default set` | Change the default network until you stop it (administrator) |
-| `restore` | Put settings back after a crash (administrator) |
-| `status` | See which network new connections use |
+| `engine` | Run without the service. Add `--redirect` to move normal apps (administrator) |
+| `restore` | Put settings back after a crash, if the service isn't running (administrator) |
 | `setup` | Keep several networks connected. `--undo` reverses it (administrator) |
 
 `splitlink help` has every option. One warning: `check` downloads about 2 MB on
@@ -220,12 +246,13 @@ every game. Protect the ones it misses yourself.
 **The driver sees all your traffic while redirecting is on.** That includes
 games, even though SplitLink leaves them alone. I found nothing saying
 anti-cheats mind, and nothing saying they don't. If you'd rather not risk it,
-stop the engine before you play.
+run `splitlink stop` before you play.
 
 **Adding or removing an app interrupts the others.** ProxiFyre has to restart,
-which took one to four seconds here. In that time your other managed apps
-reconnect and can use the default network, whatever their rules say. Switching
-an app doesn't do this.
+which took one to four seconds here. SplitLink blocks your other managed apps for
+that moment, so they don't slip onto the wrong network, and then they reconnect.
+Apps you allowed to fall back use the default network instead. Switching an app
+doesn't do any of this.
 
 **Managed apps only use IPv4.** On a network without IPv6 their connections
 would open and then break, so SplitLink turns IPv6 off for them everywhere.
@@ -233,9 +260,12 @@ would open and then break, so SplitLink turns IPv6 off for them everywhere.
 **Your local network isn't redirected.** Printers and other devices at home stay
 reachable, even for an app you've blocked.
 
-**There's a short gap if ProxiFyre crashes.** SplitLink warns you and restarts
-it, which took under two seconds here, but until then your apps use the default
-network.
+**If ProxiFyre crashes, your apps go offline for a moment.** SplitLink notices
+it at once, blocks them and restarts it, which took about two seconds here.
+
+**Right after you sign in, an app can be faster than SplitLink.** The service
+starts with Windows, but an app that opens before it's ready can begin on the
+default network. I haven't tested that part properly yet.
 
 **DNS usually uses your default network.** Most apps ask Windows to look names
 up, and Windows sends that through the default one. The connection itself still
@@ -252,11 +282,15 @@ and leaves it there.
 **It only shows one network.** Connect the second one. If WiFi disappears when
 you plug your phone in, run `setup` as administrator.
 
-**An app has no internet.** Check that the engine window is still open, then
-type `status` in it. If the engine crashed, its apps stay offline on purpose so
-they don't end up on the wrong network. Run `restore` as administrator.
+**An app has no internet.** Run `status`. It says if a network is down, if
+ProxiFyre isn't running or if there's a mistake in your rules file. `log` has
+the details. To get everything online quickly, run `stop`.
 
-**Your internet is acting up after a crash.** Run `restore` as administrator.
+**It says the service isn't running.** Run `service start` as administrator. If
+it won't stay up, the reason is in `C:\ProgramData\SplitLink\logs\service.log`.
+
+**Your internet is acting up and the service is gone.** Run `restore` as
+administrator.
 
 **Windows won't open `splitlink.exe`.** It might be Smart App Control, which
 can block programs you built yourself because they aren't signed.
@@ -266,9 +300,18 @@ without SplitLink too.
 
 ## Removing it
 
-Type `quit` in the engine window. Then run `restore` and `setup --undo` as
-administrator, and delete the folder. Your settings live in `bin\data`, so they
-go with it.
+Run this as administrator:
+
+```powershell
+.\bin\splitlink.exe service uninstall --delete-rules
+```
+
+That stops the service, puts your network settings back, undoes `setup` and
+removes everything it installed. Leave out `--delete-rules` if you want to keep
+your rules for later. Then delete the folder you built it in.
+
+If you never installed the service, close the engine window and run `setup
+--undo` instead.
 
 If you installed ProxiFyre and Windows Packet Filter, remove them in Windows
 Settings under **Apps > Installed apps**, ProxiFyre first.

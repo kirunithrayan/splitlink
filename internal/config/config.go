@@ -50,7 +50,13 @@ type App struct {
 
 // Config is the whole file.
 type Config struct {
-	Version  int                 `json:"version"`
+	Version int `json:"version"`
+	// Default is the GUID of the network the SplitLink service makes the
+	// default, or "": Windows chooses.
+	Default string `json:"defaultNetwork,omitempty"`
+	// Paused means the service is to change nothing: no redirecting, and
+	// Windows' own default network.
+	Paused   bool                `json:"paused,omitempty"`
 	Networks map[string]*Network `json:"networks"`
 	// Apps is keyed by the app's name in lower case.
 	Apps map[string]*App `json:"apps,omitempty"`
@@ -252,13 +258,13 @@ func (c *Config) AddApp(name, match string, free func(uint16) bool) (*App, error
 			return nil, fmt.Errorf("%s is already managed as %q", match, a.Name)
 		}
 	}
-	a := &App{Name: name, Match: match, Port: c.nextPort(free), Route: "default"}
+	a := &App{Name: name, Match: match, Port: c.NextPort(free), Route: "default"}
 	c.Apps[key] = a
 	return a, nil
 }
 
-// nextPort is the lowest port from FirstAppPort that no app has.
-func (c *Config) nextPort(free func(uint16) bool) uint16 {
+// NextPort is the lowest port from FirstAppPort that no app has.
+func (c *Config) NextPort(free func(uint16) bool) uint16 {
 	used := map[uint16]bool{}
 	for _, a := range c.Apps {
 		used[a.Port] = true
@@ -330,7 +336,7 @@ func (c *Config) Normalize(free func(uint16) bool) (changed bool, err error) {
 	c.Apps = apps
 	for _, k := range c.AppKeys() {
 		if a := c.Apps[k]; a.Port == 0 {
-			a.Port, changed = c.nextPort(free), true
+			a.Port, changed = c.NextPort(free), true
 		}
 	}
 	for _, e := range append(append([]string{}, c.Protected.Add...), c.Protected.Remove...) {
@@ -343,7 +349,7 @@ func (c *Config) Normalize(free func(uint16) bool) (changed bool, err error) {
 
 // Clone returns an independent copy.
 func (c *Config) Clone() *Config {
-	n := &Config{Version: c.Version, Networks: map[string]*Network{}, Apps: map[string]*App{}}
+	n := &Config{Version: c.Version, Default: c.Default, Paused: c.Paused, Networks: map[string]*Network{}, Apps: map[string]*App{}}
 	for k, v := range c.Networks {
 		w := *v
 		n.Networks[k] = &w
@@ -378,6 +384,10 @@ func CheckMatch(match string) error {
 	switch {
 	case !strings.HasSuffix(strings.ToLower(match), ".exe"):
 		return fmt.Errorf("%q is not an .exe name or path", match)
+	case strings.HasPrefix(match, `\\`):
+		// Looking at a path on another computer would sign the service in
+		// there.
+		return fmt.Errorf("%q: only programs on this PC's own drives can be used", match)
 	case strings.ContainsAny(match, `/"<>|`):
 		return fmt.Errorf("%q has characters a Windows path cannot have", match)
 	case strings.ContainsAny(base, "*?"):

@@ -173,7 +173,7 @@ func setIgnoreDefaultRoutes(ifIndex uint32, f Family, on bool) error {
 	if on {
 		val = "enabled"
 	}
-	cmd := exec.Command("netsh", "interface", proto, "set", "interface", strconv.FormatUint(uint64(ifIndex), 10),
+	cmd := exec.Command(netinfo.SystemTool("netsh.exe"), "interface", proto, "set", "interface", strconv.FormatUint(uint64(ifIndex), 10),
 		"ignoredefaultroutes="+val, "store=active")
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	out, err := cmd.CombinedOutput()

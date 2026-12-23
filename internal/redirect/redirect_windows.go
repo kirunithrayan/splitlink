@@ -32,6 +32,9 @@ var (
 	ErrNotInstalled = errors.New("ProxiFyre is not installed (" + DownloadPage + ")")
 	// ErrInUse means ProxiFyre is running with settings that are not ours.
 	ErrInUse = errors.New("ProxiFyre is already running with settings SplitLink did not make; stop its service first")
+	// ErrNotReloaded means a Reload did not get as far as starting the
+	// service with the new configuration. Watch does not repeat it.
+	ErrNotReloaded = errors.New("the redirector still has to be restarted")
 )
 
 // service is the part of a Windows service the redirector needs (tests
@@ -40,6 +43,8 @@ type service interface {
 	Start() error
 	Stop() error
 	State() (svc.State, error)
+	// PID is the service's process, or 0 if it has none.
+	PID() uint32
 	Close() error
 }
 
@@ -51,7 +56,35 @@ func (w winService) State() (svc.State, error) {
 	st, err := w.s.Query()
 	return st.State, err
 }
+func (w winService) PID() uint32 {
+	st, err := w.s.Query()
+	if err != nil {
+		return 0
+	}
+	return st.ProcessId
+}
 func (w winService) Close() error { return w.s.Close() }
+
+// waitExit returns a channel that is closed when a process ends, or nil if
+// it cannot be watched. Windows reports a dead service late and only when
+// asked, and until SplitLink knows, managed apps use the default network.
+var waitExit = func(ctx context.Context, pid uint32) <-chan struct{} {
+	h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
+	if err != nil {
+		return nil
+	}
+	done := make(chan struct{})
+	go func() {
+		defer windows.CloseHandle(h)
+		for ctx.Err() == nil {
+			if s, err := windows.WaitForSingleObject(h, 500); s == windows.WAIT_OBJECT_0 || err != nil {
+				close(done)
+				return
+			}
+		}
+	}()
+	return done
+}
 
 // open returns ProxiFyre's service and its configuration file's path.
 func open() (service, string, error) {
@@ -197,13 +230,13 @@ func (r *Redirector) Reload(ctx context.Context, config []byte) error {
 	}
 	r.idle = true
 	if err := r.stop(); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrNotReloaded, err)
 	}
 	if config == nil {
 		return nil
 	}
 	if err := writeFile(r.config, config); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrNotReloaded, err)
 	}
 	r.idle = false // from here Watch keeps trying if it does not start
 	return r.run(ctx)
@@ -243,18 +276,27 @@ func (r *Redirector) Watch(ctx context.Context, every time.Duration, lost func()
 	t := time.NewTicker(every)
 	defer t.Stop()
 	var since time.Time
+	var watched uint32 // the process exited belongs to
+	var exited <-chan struct{}
 	for {
+		if pid := r.svc.PID(); pid != 0 && pid != watched {
+			watched, exited = pid, waitExit(ctx, pid)
+		}
+		dead := uint32(0)
 		select {
 		case <-ctx.Done():
 			return
+		case <-exited:
+			dead, exited = watched, nil
 		case <-t.C:
 		}
-		r.check(ctx, &since, lost, back)
+		r.check(ctx, dead, &since, lost, back)
 	}
 }
 
-// check is one look of Watch. since is when the service was found stopped.
-func (r *Redirector) check(ctx context.Context, since *time.Time, lost func(), back func(gap time.Duration)) {
+// check is one look of Watch. dead is a process of the service that has
+// just ended, or 0. since is when the service was found stopped.
+func (r *Redirector) check(ctx context.Context, dead uint32, since *time.Time, lost func(), back func(gap time.Duration)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.idle {
@@ -262,11 +304,25 @@ func (r *Redirector) check(ctx context.Context, since *time.Time, lost func(), b
 		return
 	}
 	st, err := r.svc.State()
+	if dead != 0 && err == nil && st == svc.Running && r.svc.PID() == dead {
+		// Windows has not noticed yet.
+		if since.IsZero() {
+			*since = time.Now()
+			lost()
+		}
+		for try := 0; try < 100 && ctx.Err() == nil && err == nil && st == svc.Running && r.svc.PID() == dead; try++ {
+			time.Sleep(10 * time.Millisecond)
+			st, err = r.svc.State()
+		}
+	}
 	if err != nil || st == svc.StartPending {
 		return
 	}
 	if st == svc.Running {
-		*since = time.Time{} // a reload started it meanwhile
+		if !since.IsZero() { // something else started it meanwhile
+			back(time.Since(*since))
+		}
+		*since = time.Time{}
 		return
 	}
 	if since.IsZero() {

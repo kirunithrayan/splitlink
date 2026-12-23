@@ -77,7 +77,7 @@ func (l *List) Check(match string, known []string) Verdict {
 	}
 	var clean []string
 	reason := ""
-	paths := locate(match, known)
+	paths := Locate(match, known)
 	for _, p := range paths {
 		if r := l.Program(p); r == "" {
 			clean = append(clean, p)
@@ -107,10 +107,10 @@ func (l *List) App(match string) (reason string, located bool) {
 	return v.Reason, v.Located
 }
 
-// locate returns the existing programs a rule matches, sorted: those on
+// Locate returns the existing programs a rule matches, sorted: those on
 // disk where match says, running ones, and for a bare file name also those
 // in known, on the PATH and registered with Windows ("App Paths").
-func locate(match string, known []string) []string {
+func Locate(match string, known []string) []string {
 	paths := map[string]string{}
 	try := func(p string) {
 		if st, err := os.Stat(p); err == nil && !st.IsDir() && config.Matches(match, p) {

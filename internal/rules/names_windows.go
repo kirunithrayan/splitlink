@@ -166,6 +166,17 @@ func Load(path string, adapters []netinfo.Adapter, free func(uint16) bool) (cfg 
 	if changed, err = cfg.Normalize(free); err != nil {
 		return nil, false, fmt.Errorf("%s: %w", path, err)
 	}
+	if d := cfg.Default; d != "" {
+		if r, err := engine.ParseRoute(d); err != nil || r.Kind != engine.RouteNetwork {
+			if r, err = ResolveRoute(d, adapters, cfg); err != nil {
+				return nil, false, fmt.Errorf("%s: defaultNetwork: %w", path, err)
+			}
+			if r.Kind != engine.RouteNetwork {
+				return nil, false, fmt.Errorf("%s: defaultNetwork is %q, want a network; leave it out to let Windows choose", path, d)
+			}
+			cfg.Default, changed = r.Network, true
+		}
+	}
 	for _, k := range cfg.AppKeys() {
 		a := cfg.Apps[k]
 		if _, err := engine.ParseOnDrop(a.OnNetworkDown); err != nil {

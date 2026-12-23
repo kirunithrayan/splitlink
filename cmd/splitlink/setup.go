@@ -20,6 +20,9 @@ func cmdSetup(args []string) int {
 		return 2
 	}
 	home := homeDir()
+	if withService() {
+		home = instance().DataDir()
+	}
 	rec, err := winpolicy.LoadChanges(home)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
@@ -70,29 +73,15 @@ func cmdSetup(args []string) int {
 		return 0
 
 	case "undo":
-		r := rec.WCMMinimizeConnections
-		if r == nil {
+		if rec.WCMMinimizeConnections == nil {
 			fmt.Println("SplitLink has no recorded change to undo.")
 			return 0
 		}
 		if !needAdmin("Undoing this Windows policy change") {
 			return 1
 		}
-		if err := winpolicy.RestoreMinimize(r.Original); err != nil {
-			fmt.Fprintln(os.Stderr, "error:", err)
-			return 1
-		}
-		after, err := winpolicy.ReadMinimize()
+		after, _, err := winpolicy.Undo(home)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "error:", err)
-			return 1
-		}
-		if after.ValueExists != r.Original.ValueExists || (after.ValueExists && after.Value != r.Original.Value) {
-			fmt.Fprintf(os.Stderr, "error: after undo the policy is %s, expected %s\n", after.Describe(), r.Original.Describe())
-			return 1
-		}
-		rec.WCMMinimizeConnections = nil
-		if err := rec.Save(home); err != nil {
 			fmt.Fprintln(os.Stderr, "error:", err)
 			return 1
 		}

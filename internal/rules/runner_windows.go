@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -17,6 +18,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/sys/windows"
+
+	"splitlink/internal/api"
 	"splitlink/internal/config"
 	"splitlink/internal/engine"
 	"splitlink/internal/netinfo"
@@ -31,6 +35,16 @@ type Redirector interface {
 	Reload(ctx context.Context, config []byte) error
 	Watch(ctx context.Context, every time.Duration, lost func(), back func(gap time.Duration))
 	Close() error
+}
+
+// Guard keeps programs off the internet while the redirector is not
+// running: it could not keep them on their networks. *firewall.Guard is the
+// real one.
+type Guard interface {
+	// Block blocks exactly these programs, instead of those of an earlier
+	// call.
+	Block(programs []string) error
+	Unblock() error
 }
 
 var (
@@ -52,13 +66,22 @@ type Runner struct {
 	// OpenRedirector takes control of the redirector. Without it, only
 	// programs set to use their port themselves are routed.
 	OpenRedirector func() (Redirector, error)
+	// Guard, if not nil, blocks managed apps whenever the redirector does
+	// not run, unless their rule lets them use the default network. After
+	// Start fails it still does; that ends when the guard is closed.
+	Guard Guard
+	// LastGood, if not empty, is where a copy of the rules in force is
+	// kept. Start uses it if the rules file has a mistake in it.
+	LastGood string
+	// Adapters lists the networks a rule may name.
+	Adapters func() []netinfo.Adapter
 
-	path     string
-	shipped  *protect.List
-	every    time.Duration // how often the file is looked at
-	adapters func() []netinfo.Adapter
+	path    string
+	shipped *protect.List
+	every   time.Duration // how often the file is looked at
 
-	names atomic.Pointer[config.Config] // for NetworkName, which must not lock
+	names  atomic.Pointer[config.Config] // for NetworkName, which must not lock
+	seenAs atomic.Pointer[view]
 
 	mu        sync.Mutex
 	cfg       *config.Config    // the rules in force; replaced, never edited
@@ -71,9 +94,49 @@ type Runner struct {
 	missing   map[string]bool   // app key -> its program was not found yet
 	checked   map[string]bool   // running programs already checked, by id and path
 	redir     Redirector
-	redirCfg  []byte // what decides whether the redirector must restart
+	redirCfg  []byte    // what decides whether the redirector must restart
+	again     time.Time // when to repeat a restart that failed, or zero
 	stopWatch func()
 	stopped   bool
+	games     map[string]bool // protected programs seen running
+
+	// What the guard needs when the redirector dies. That is reported
+	// while mu may be held, so it has its own lock.
+	gap     sync.Mutex
+	open    bool // the redirector is not running
+	guarded guarded
+}
+
+// guarded are the programs that must not use the default network.
+type guarded struct {
+	patterns []string // full paths, maybe with wildcards
+	never    *protect.List
+	at       []string // the files they matched when last looked at
+}
+
+// find looks for the programs now. A protected one is not touched, not even
+// blocked.
+func (g *guarded) find() []string {
+	var out []string
+	for _, p := range g.patterns {
+		for _, at := range protect.Locate(p, nil) {
+			if g.never.Program(at) == "" {
+				out = append(out, at)
+			}
+		}
+	}
+	return out
+}
+
+// view is what others may ask about, also while the redirector restarts.
+type view struct {
+	protected        map[string]string
+	missing, waiting map[string]bool
+	mistake          string
+}
+
+func (r *Runner) show() {
+	r.seenAs.Store(&view{maps.Clone(r.protected), maps.Clone(r.missing), maps.Clone(r.waiting), r.mistake})
 }
 
 type target struct {
@@ -87,11 +150,13 @@ func NewRunner(path string, eng *engine.Engine) *Runner {
 	r := &Runner{
 		Engine: eng, Logf: func(string, ...any) {},
 		path: path, shipped: protect.Shipped(), every: 500 * time.Millisecond,
-		adapters: func() []netinfo.Adapter { a, _ := netinfo.List(); return a },
+		Adapters: func() []netinfo.Adapter { a, _ := netinfo.List(); return a },
 		managed:  map[string]target{}, protected: map[string]string{},
 		waiting: map[string]bool{}, missing: map[string]bool{}, checked: map[string]bool{},
+		games: map[string]bool{},
 	}
 	eng.NetworkName = r.networkName
+	r.show()
 	return r
 }
 
@@ -113,31 +178,108 @@ func (r *Runner) networkName(guid, alias string) string {
 func (r *Runner) Config() *config.Config { return r.names.Load() }
 
 // Protected returns the apps whose rules are not used, and why.
-func (r *Runner) Protected() map[string]string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	out := map[string]string{}
-	for k, why := range r.protected {
-		out[k] = why
-	}
-	return out
-}
+func (r *Runner) Protected() map[string]string { return maps.Clone(r.seenAs.Load().protected) }
 
 // Missing returns the apps that are not redirected yet because their
 // program was not found, so nobody could look for an anti-cheat near it.
-func (r *Runner) Missing() map[string]bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	out := map[string]bool{}
-	for k := range r.missing {
-		out[k] = true
-	}
-	return out
-}
+func (r *Runner) Missing() map[string]bool { return maps.Clone(r.seenAs.Load().missing) }
 
 func (r *Runner) use(cfg *config.Config) {
 	r.cfg = cfg
 	r.names.Store(cfg)
+	if r.LastGood != "" {
+		if err := cfg.Save(r.LastGood); err != nil {
+			r.Logf("WARNING: could not keep a copy of the rules: %v", err)
+		}
+	}
+}
+
+// load is Load for Start, which must not leave the user without rules
+// because of a typo.
+func (r *Runner) load(adapters []netinfo.Adapter) (cfg *config.Config, changed, mine bool, err error) {
+	cfg, changed, err = Load(r.path, adapters, engine.PortFree)
+	if err == nil || r.LastGood == "" || FileState(r.LastGood) == "" {
+		return cfg, changed, true, err
+	}
+	good, _, err2 := Load(r.LastGood, adapters, engine.PortFree)
+	if err2 != nil {
+		return nil, false, false, err
+	}
+	r.mistake = err.Error()
+	r.Logf("WARNING: using the rules from before the last change: %v", err)
+	return good, false, false, nil
+}
+
+// shield tells the guard which programs to block when the redirector does
+// not run: those whose rule never lets them use the default network. While
+// it does not run, the change counts at once.
+func (r *Runner) shield() {
+	if r.Guard == nil {
+		return
+	}
+	g := guarded{never: ProtectedList(r.shipped, r.cfg)}
+	for _, k := range keys(r.managed) {
+		s, ok := r.Engine.App(k)
+		if !ok || s.Route.Kind == engine.RouteDefault || s.Route.Kind == engine.RouteNetwork && s.OnDrop == engine.DropFallback {
+			continue
+		}
+		g.patterns = append(g.patterns, r.managed[k].programs...)
+	}
+	g.at = g.find()
+	r.gap.Lock()
+	defer r.gap.Unlock()
+	r.guarded = g
+	if r.open {
+		r.block(g.at)
+	}
+}
+
+// openGap blocks the programs because the redirector does not run. It must
+// not lock r.mu.
+func (r *Runner) openGap() {
+	if r.Guard == nil {
+		return
+	}
+	r.gap.Lock()
+	defer r.gap.Unlock()
+	r.open = true
+	r.block(r.guarded.at) // at once; looking for them again takes longer
+	r.lookAgain()
+}
+
+// lookAgain also blocks programs that appeared since, such as a managed
+// app's new version.
+func (r *Runner) lookAgain() {
+	if at := r.guarded.find(); !slices.Equal(at, r.guarded.at) {
+		r.guarded.at = at
+		r.block(at)
+	}
+}
+
+func (r *Runner) block(programs []string) {
+	if err := r.Guard.Block(programs); err != nil {
+		r.Logf("WARNING: not every managed app could be blocked while the redirector does not run: %v", err)
+	}
+}
+
+func (r *Runner) closeGap() {
+	if r.Guard == nil {
+		return
+	}
+	r.gap.Lock()
+	defer r.gap.Unlock()
+	r.open = false
+	if err := r.Guard.Unblock(); err != nil {
+		r.Logf("error: managed apps are still blocked: %v", err)
+	}
+}
+
+// meanwhile says what happens to managed apps without the redirector.
+func (r *Runner) meanwhile() string {
+	if r.Guard != nil {
+		return "are blocked, unless their rule lets them use the default network"
+	}
+	return "use the default network whatever their rules say"
 }
 
 // Start opens every app's port and starts the redirector. On an error
@@ -145,22 +287,24 @@ func (r *Runner) use(cfg *config.Config) {
 func (r *Runner) Start(ctx context.Context) (err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	defer r.show()
 	defer func() {
 		if err != nil {
-			r.stop()
+			r.stop(false)
 		}
 	}()
-	r.seen = fileState(r.path)
-	adapters := r.adapters()
-	cfg, changed, err := Load(r.path, adapters, engine.PortFree)
+	r.seen = FileState(r.path)
+	adapters := r.Adapters()
+	cfg, changed, mine, err := r.load(adapters)
 	if err != nil {
 		return err
 	}
 	want, found := r.sort(cfg)
-	if Remember(cfg, adapters) || changed || found {
+	if (Remember(cfg, adapters) || changed || found) && mine {
 		if err := cfg.Save(r.path); err != nil {
 			return err
 		}
+		r.seen = FileState(r.path)
 	}
 	r.use(cfg)
 	for _, k := range keys(want) {
@@ -171,6 +315,8 @@ func (r *Runner) Start(ctx context.Context) (err error) {
 	if r.OpenRedirector == nil {
 		return nil
 	}
+	r.shield()
+	r.openGap()
 	rd, err := r.OpenRedirector()
 	if err != nil {
 		return err
@@ -180,14 +326,13 @@ func (r *Runner) Start(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	if games := ProtectedList(r.shipped, cfg).Running(); len(games) > 0 {
-		r.Logf("WARNING: running now: %s. SplitLink does not touch protected games, but the redirector's driver sees the whole PC's traffic, and no anti-cheat maker has said it accepts that", strings.Join(games, ", "))
-	}
+	r.redirCfg = relevant
+	r.warnGames()
 	began := time.Now()
 	if err := rd.Start(ctx, full); err != nil {
 		return err
 	}
-	r.redirCfg = relevant
+	r.closeGap()
 	r.Logf("redirecting %d app(s) (redirector ready in %d ms)", len(r.managed)-len(r.missing), time.Since(began).Milliseconds())
 
 	wctx, cancel := context.WithCancel(context.Background())
@@ -195,8 +340,10 @@ func (r *Runner) Start(ctx context.Context) (err error) {
 	go func() {
 		defer close(done)
 		rd.Watch(wctx, 250*time.Millisecond, func() {
-			r.Logf("WARNING: the redirector stopped by itself. Until it runs again, managed apps use the default network whatever their rules say. Restarting it")
+			r.openGap()
+			r.Logf("WARNING: the redirector stopped by itself. Until it runs again, managed apps %s. Restarting it", r.meanwhile())
 		}, func(gap time.Duration) {
+			r.closeGap()
 			r.Logf("the redirector runs again after %.1f s; apps are back on their rules when they reconnect", gap.Seconds())
 		})
 	}()
@@ -210,10 +357,29 @@ func (r *Runner) Start(ctx context.Context) (err error) {
 func (r *Runner) Stop() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.stop()
+	return r.stop(true)
 }
 
-func (r *Runner) stop() error {
+// warnGames says once per start of a protected game that the redirector's
+// driver is active next to it.
+func (r *Runner) warnGames() {
+	if r.redirCfg == nil {
+		return // the driver does nothing
+	}
+	now, fresh := map[string]bool{}, []string{}
+	for _, g := range ProtectedList(r.shipped, r.cfg).Running() {
+		now[g] = true
+		if !r.games[g] {
+			fresh = append(fresh, g)
+		}
+	}
+	r.games = now
+	if len(fresh) > 0 {
+		r.Logf("WARNING: running now: %s. SplitLink does not touch protected games, but the redirector's driver sees the whole PC's traffic, and no anti-cheat maker has said it accepts that", strings.Join(fresh, ", "))
+	}
+}
+
+func (r *Runner) stop(unblock bool) error {
 	r.stopped = true
 	if r.stopWatch != nil {
 		r.stopWatch()
@@ -223,6 +389,9 @@ func (r *Runner) stop() error {
 	if r.redir != nil {
 		err = r.redir.Close()
 		r.redir = nil
+	}
+	if unblock {
+		r.closeGap()
 	}
 	r.Engine.Close()
 	r.managed = map[string]target{}
@@ -252,10 +421,24 @@ func (r *Runner) check(ctx context.Context, programs bool) {
 	if ctx.Err() != nil || r.stopped {
 		return
 	}
+	defer r.show()
 	if cfg := r.reread(); cfg != nil {
 		r.apply(ctx, cfg)
 	} else if programs && r.newPrograms() {
 		r.apply(ctx, r.cfg)
+	}
+	if programs && r.redir != nil {
+		r.warnGames()
+		if r.Guard != nil {
+			r.gap.Lock()
+			if r.open {
+				r.lookAgain()
+			}
+			r.gap.Unlock()
+		}
+	}
+	if !r.again.IsZero() && time.Now().After(r.again) {
+		r.reload(ctx)
 	}
 	for _, k := range keys(r.waiting) {
 		if to, err := engine.ParseRoute(r.cfg.Apps[k].Route); err != nil || to.Kind != engine.RouteNetwork || r.Engine.Connected(to.Network) {
@@ -268,7 +451,7 @@ func (r *Runner) check(ctx context.Context, programs bool) {
 // stopped changing, or nil. A file with a mistake is reported once and the
 // rules in force stay.
 func (r *Runner) reread() *config.Config {
-	now := fileState(r.path)
+	now := FileState(r.path)
 	if now == r.seen {
 		return nil
 	}
@@ -281,11 +464,11 @@ func (r *Runner) reread() *config.Config {
 	var changed bool
 	err := errors.New(r.path + " is gone")
 	if now != "" {
-		cfg, changed, err = Load(r.path, r.adapters(), engine.PortFree)
+		cfg, changed, err = Load(r.path, r.Adapters(), engine.PortFree)
 	}
 	if err == nil && changed {
 		if err = cfg.Save(r.path); err == nil {
-			r.seen = fileState(r.path)
+			r.seen = FileState(r.path)
 		}
 	}
 	if err != nil {
@@ -302,7 +485,8 @@ func (r *Runner) reread() *config.Config {
 	return cfg
 }
 
-func fileState(path string) string {
+// FileState changes whenever the file does; "" means there is none.
+func FileState(path string) string {
 	st, err := os.Stat(path)
 	if err != nil {
 		return ""
@@ -448,6 +632,8 @@ func (r *Runner) apply(ctx context.Context, cfg *config.Config) {
 			r.Logf("%s is managed now: %s", cfg.Apps[k].Name, RouteName(cfg.Apps[k].Route, cfg))
 		}
 	}
+	r.shield()
+	r.show()
 	r.reload(ctx)
 	for _, k := range closeLater {
 		r.remove(k)
@@ -467,20 +653,26 @@ func (r *Runner) reload(ctx context.Context) {
 		r.Logf("error: %v", err)
 		return
 	}
-	if bytes.Equal(relevant, r.redirCfg) {
+	if bytes.Equal(relevant, r.redirCfg) && r.again.IsZero() {
 		return
 	}
 	began := time.Now()
+	r.openGap()
 	err = r.redir.Reload(ctx, full)
-	r.redirCfg = relevant
+	r.redirCfg, r.again = relevant, time.Time{}
 	switch {
 	case ctx.Err() != nil:
 	case err != nil:
-		r.Logf("WARNING: the redirector did not restart: %v. Until it runs again, managed apps use the default network whatever their rules say", err)
+		if errors.Is(err, redirect.ErrNotReloaded) { // otherwise Watch keeps trying
+			r.again = time.Now().Add(5 * time.Second)
+		}
+		r.Logf("WARNING: the redirector did not restart: %v. Until it runs again, managed apps %s", err, r.meanwhile())
 	case full == nil:
+		r.closeGap()
 		r.Logf("no app is redirected now")
 	default:
-		r.Logf("the redirector restarted for the new list of apps, which took %.1f s. Managed apps that were connected had to reconnect, and meanwhile could use the default network", time.Since(began).Seconds())
+		r.closeGap()
+		r.Logf("the redirector restarted for the new list of apps, which took %.1f s. Managed apps that were connected have to reconnect; meanwhile they %s", time.Since(began).Seconds(), r.meanwhile())
 	}
 }
 
@@ -527,7 +719,20 @@ func (r *Runner) add(key string, a *config.App, t target) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", a.Name, err)
 	}
-	if err := r.Engine.Add(engine.App{ID: key, Name: a.Name, Port: a.Port, Route: route, OnDrop: d}); err != nil {
+	err = r.Engine.Add(engine.App{ID: key, Name: a.Name, Port: a.Port, Route: route, OnDrop: d})
+	if errors.Is(err, windows.WSAEADDRINUSE) {
+		// Another program has the port. The app must not end up on the
+		// wrong network, or keep the others from starting, because of that.
+		port := r.cfg.NextPort(engine.PortFree)
+		if err = r.Engine.Add(engine.App{ID: key, Name: a.Name, Port: port, Route: route, OnDrop: d}); err == nil {
+			r.Logf("WARNING: another program uses port %d, so %s has port %d from now on", a.Port, a.Name, port)
+			t.port = port
+			if err := r.save(key, func(a *config.App) { a.Port = port }); err != nil {
+				r.Logf("WARNING: %s: %v", a.Name, err)
+			}
+		}
+	}
+	if err != nil {
 		return err
 	}
 	r.managed[key] = t
@@ -551,6 +756,7 @@ func (r *Runner) route(key string) {
 	if err == nil {
 		_, err = r.Engine.Switch(key, to) // the engine reports the move
 	}
+	defer r.shield()
 	if !errors.Is(err, engine.ErrNetworkDown) {
 		delete(r.waiting, key)
 		if err != nil {
@@ -569,6 +775,7 @@ func (r *Runner) route(key string) {
 func (r *Runner) Switch(name string, to engine.Route) (engine.SwitchResult, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	defer r.show()
 	key, err := r.find(name)
 	if err != nil {
 		return engine.SwitchResult{}, err
@@ -578,6 +785,7 @@ func (r *Runner) Switch(name string, to engine.Route) (engine.SwitchResult, erro
 		return res, err
 	}
 	delete(r.waiting, key)
+	r.shield()
 	return res, r.save(key, func(a *config.App) { a.Route = to.String() })
 }
 
@@ -593,14 +801,62 @@ func (r *Runner) SetOnDrop(name string, d engine.OnDrop) error {
 	if err := r.Engine.SetOnDrop(key, d); err != nil {
 		return err
 	}
+	r.shield()
 	return r.save(key, func(a *config.App) { a.OnNetworkDown = d.String() })
+}
+
+// Edit changes the rules file and puts it in force at once. A file with a
+// mistake in it is not changed.
+func (r *Runner) Edit(ctx context.Context, change func(*config.Config) error) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopped {
+		return errors.New("routing has stopped")
+	}
+	defer r.show()
+	cfg, err := EditFile(r.path, r.Adapters(), change)
+	if err != nil {
+		return err
+	}
+	r.seen, r.settling, r.mistake = FileState(r.path), "", ""
+	r.apply(ctx, cfg)
+	return nil
+}
+
+// EditFile changes the rules file without anything running that uses it.
+func EditFile(path string, adapters []netinfo.Adapter, change func(*config.Config) error) (*config.Config, error) {
+	cfg, _, err := Load(path, adapters, engine.PortFree)
+	if err != nil {
+		return nil, fail(api.CodeRulesFile, "%v", err)
+	}
+	Remember(cfg, adapters)
+	if err := change(cfg); err != nil {
+		return nil, err
+	}
+	return cfg, cfg.Save(path)
+}
+
+// Mistake is what is wrong with the rules file now, or "". The rules from
+// before stay in force meanwhile.
+func (r *Runner) Mistake() string { return r.seenAs.Load().mistake }
+
+// Waiting returns the apps whose saved network was not connected when they
+// were to be moved to it: they stay where they are until it is.
+func (r *Runner) Waiting() map[string]bool { return maps.Clone(r.seenAs.Load().waiting) }
+
+// Held reports whether managed apps are blocked now because the redirector
+// does not run.
+func (r *Runner) Held() bool {
+	r.gap.Lock()
+	defer r.gap.Unlock()
+	return r.open
 }
 
 func (r *Runner) find(name string) (key string, err error) {
 	key = config.AppKey(name)
 	a := r.cfg.Apps[key]
 	if a == nil {
-		return "", fmt.Errorf("no managed app called %q", name)
+		return "", unknownApp(name)
 	}
 	if why := r.protected[key]; why != "" {
 		return "", fmt.Errorf("%s is %w (%s): it only follows the default network. Changing that also moves every app without a rule and may disconnect a running match", a.Name, ErrProtected, why)

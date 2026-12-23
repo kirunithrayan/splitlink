@@ -53,6 +53,7 @@ type fakeService struct {
 	failWith error // Start leaves the service stopped
 	starts   int
 	onStart  func()
+	pid      uint32
 }
 
 func (f *fakeService) Start() error {
@@ -74,6 +75,7 @@ func (f *fakeService) State() (svc.State, error) {
 	defer f.mu.Unlock()
 	return f.state, nil
 }
+func (f *fakeService) PID() uint32  { f.mu.Lock(); defer f.mu.Unlock(); return f.pid }
 func (f *fakeService) Close() error { return nil }
 func (f *fakeService) set(s svc.State) {
 	f.mu.Lock()
@@ -218,6 +220,50 @@ func TestWatchReportsAndRestarts(t *testing.T) {
 	}
 	if f.starts != 2 {
 		t.Errorf("the service was started %d times, want 2", f.starts)
+	}
+}
+
+// Windows still calls the service running for a moment after its process
+// has died. That moment must not be waited for.
+func TestDeadProcessIsNoticedAtOnce(t *testing.T) {
+	dir := t.TempDir()
+	f := &fakeService{state: svc.Stopped}
+	r, _, err := openWith(dir, f, filepath.Join(dir, "app-config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	died := make(chan struct{})
+	real := waitExit
+	waitExit = func(_ context.Context, pid uint32) <-chan struct{} {
+		if pid == 7 {
+			return died
+		}
+		return nil
+	}
+	defer func() { waitExit = real }()
+	f.pid = 7
+	if err := r.Start(context.Background(), []byte("ours")); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var lost, back atomic.Int32
+	done := make(chan struct{})
+	go func() {
+		r.Watch(ctx, time.Hour, func() { lost.Add(1) }, func(time.Duration) { back.Add(1) })
+		close(done)
+	}()
+	close(died)
+	eventually(t, "loss reported although the service still counts as running", func() bool { return lost.Load() == 1 })
+	f.mu.Lock()
+	f.state, f.pid = svc.Stopped, 0
+	f.onStart = func() { f.pid = 8 }
+	f.mu.Unlock()
+	eventually(t, "restarted", func() bool { return back.Load() == 1 })
+	cancel()
+	<-done
+	if lost.Load() != 1 || f.starts != 2 {
+		t.Errorf("lost %d times, started %d times", lost.Load(), f.starts)
 	}
 }
 

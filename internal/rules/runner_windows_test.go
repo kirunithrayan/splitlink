@@ -108,7 +108,7 @@ func start(t *testing.T, rules string) *fixture {
 	eng := engine.New()
 	eng.SetAdapters(f.nets)
 	f.Runner = NewRunner(filepath.Join(t.TempDir(), "config.json"), eng)
-	f.adapters = func() []netinfo.Adapter { return f.nets }
+	f.Adapters = func() []netinfo.Adapter { return f.nets }
 	f.OpenRedirector = func() (Redirector, error) { return f.redir, nil }
 	f.Logf = func(s string, a ...any) { f.mu.Lock(); f.log = append(f.log, fmt.Sprintf(s, a...)); f.mu.Unlock() }
 	f.write(rules)

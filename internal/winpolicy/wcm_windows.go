@@ -72,3 +72,27 @@ func RestoreMinimize(o MinimizeState) error {
 	}
 	return nil
 }
+
+// Undo puts back what the record in home holds and removes the record. done
+// is false if there was nothing recorded. Needs administrator rights.
+func Undo(home string) (now MinimizeState, done bool, err error) {
+	rec, err := LoadChanges(home)
+	if err != nil {
+		return now, false, err
+	}
+	r := rec.WCMMinimizeConnections
+	if r == nil {
+		return now, false, nil
+	}
+	if err := RestoreMinimize(r.Original); err != nil {
+		return now, false, err
+	}
+	if now, err = ReadMinimize(); err != nil {
+		return now, false, err
+	}
+	if now.ValueExists != r.Original.ValueExists || (now.ValueExists && now.Value != r.Original.Value) {
+		return now, false, fmt.Errorf("after undoing it the Windows policy is %s, expected %s", now.Describe(), r.Original.Describe())
+	}
+	rec.WCMMinimizeConnections = nil
+	return now, true, rec.Save(home)
+}

@@ -59,6 +59,9 @@ func TestAdminRules(t *testing.T) {
 		m := call.summary(at)
 		t.Logf("%s: running again %d ms after the command; the call's longest silence was %d ms, answers meanwhile: %v (%s is the default network)",
 			what, ready.Sub(at).Milliseconds(), call.silence(at).Milliseconds(), m, def.ip)
+		if m[def.ip] > 0 {
+			t.Errorf("%s: while the redirector restarted, the call got %d answers over the default network", what, m[def.ip])
+		}
 		undisturbed(what+", afterwards", ready.Add(500*time.Millisecond))
 	}
 

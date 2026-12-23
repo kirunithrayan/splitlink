@@ -2,7 +2,7 @@
 //
 // Commands so far: diag (Phase 0), default/restore/status/network (Phase 1),
 // app/engine/check (Phase 2), engine --redirect (Phase 3), protect/rules
-// (Phase 4).
+// (Phase 4), service/start/stop/switch/log (Phase 5).
 package main
 
 import (
@@ -46,6 +46,14 @@ func main() {
 		os.Exit(cmdProtect(os.Args[2:]))
 	case "rules", "rule":
 		os.Exit(cmdRules(os.Args[2:]))
+	case "switch", "move":
+		os.Exit(cmdSwitch(os.Args[2:]))
+	case "service":
+		os.Exit(cmdService(os.Args[2:]))
+	case "start", "stop":
+		os.Exit(cmdRouting(os.Args[1], os.Args[2:]))
+	case "log":
+		os.Exit(cmdLog(os.Args[2:]))
 	case "engine":
 		os.Exit(cmdEngine(os.Args[2:]))
 	case "check":
@@ -66,7 +74,7 @@ func main() {
 }
 
 func usage(w io.Writer) {
-	fmt.Fprint(w, `SplitLink - per-app network router (Phases 0-4)
+	fmt.Fprint(w, `SplitLink - per-app network router (Phases 0-5)
 
 Usage:
   splitlink diag [flags]              List adapters, metrics and routes (read-only)
@@ -76,6 +84,7 @@ Usage:
   splitlink default set <net> [--for 30s] [--keep-other-ipv6]
                                       Make <net> the default network until Ctrl+C
                                       (or --for), then restore. Needs admin.
+  splitlink default clear             With the service: let Windows choose again
   splitlink restore                   Restore settings left by a crashed session. Needs admin.
   splitlink status                    Show the session and where new connections go
   splitlink setup [--status|--undo]   Let Windows keep several networks connected at once
@@ -86,6 +95,8 @@ Usage:
   splitlink app route <name> <net|default|block> [--on-down block|fallback]
                                       Save an app's rule
   splitlink app remove <name>         Stop managing an app
+  splitlink switch <app>[,<app>...] <net|default|block>
+                                      Move apps to another network and save it
   splitlink protect [list]            Show the programs that are never redirected
   splitlink protect add <exe>         Protect a program: it only follows the default network
   splitlink protect remove <exe>      Take a program off the list
@@ -95,6 +106,13 @@ Usage:
   splitlink rules import <file> [--replace] [--map "WiFi=Wi-Fi 2"]
                                       Add a file's rules to yours. --replace also removes
                                       the apps it does not have; --map renames networks
+  splitlink service install           Install SplitLink as a Windows service, so that it
+                                      works in the background and starts with Windows.
+                                      Needs admin; so do uninstall, start and stop
+  splitlink service uninstall [--delete-rules] | start | stop | status
+  splitlink start | stop              With the service: use your rules, or put everything
+                                      back and leave Windows alone until "start"
+  splitlink log [--follow]            With the service: what happened
   splitlink engine [--redirect] [--verbose] [--for 1m]
                                       Run every managed app's port. Type "switch <app>
                                       <net>" to move an app live; only that app is
