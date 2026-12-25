@@ -287,7 +287,7 @@ anti-cheats mind, and nothing saying they don't. If you'd rather not risk it,
 run `splitlink stop` before you play.
 
 **Adding or removing an app interrupts the others.** ProxiFyre has to restart,
-which took one to four seconds here. SplitLink blocks your other managed apps for
+which took one to five seconds here. SplitLink blocks your other managed apps for
 that moment, so they don't slip onto the wrong network, and then they reconnect.
 Apps you allowed to fall back use the default network instead. Switching an app
 doesn't do any of this.
@@ -300,6 +300,24 @@ reachable, even for an app you've blocked.
 
 **If ProxiFyre crashes, your apps go offline for a moment.** SplitLink notices
 it at once, blocks them and restarts it, which took about two seconds here.
+
+**A new network takes a moment.** ProxiFyre needs about a tenth of a second to
+notice that a network has connected. SplitLink keeps your managed apps off it until
+then, so none of them slips past its rule.
+
+**The odd packet can take the wrong network.** If ProxiFyre can't tell which app
+sent a packet, for example because the app closed that connection in the same
+instant, it lets the packet through as if there were no rule. So a single packet of
+an app that's on one network can leave through your default one. That can't happen
+to an app you've blocked, or one whose network is down. Windows' own firewall
+keeps those offline.
+
+**Only connections your app opens itself are moved.** If another computer connects
+to your app, as with torrents, the answers go back the way it came.
+
+**I haven't tried it with a VPN.** ProxiFyre may not notice every kind. If it
+doesn't, your managed apps are blocked while the VPN is on, except those you
+allowed to use the default network, and SplitLink says so.
 
 **Right after you sign in, an app can be faster than SplitLink.** The service
 starts with Windows, but an app that opens before it's ready can begin on the

@@ -46,7 +46,7 @@ func NewTray(st State) Tray {
 	switch {
 	case s.Paused:
 		t.Mark, t.Tooltip, t.Items[0].Do.Cmd = brand.Off, "SplitLink: routing is off", api.CmdStart
-	case s.Problem != "" || s.Held:
+	case s.Problem != "" || s.Held || s.Unseen != "":
 		t.Mark, t.Tooltip = brand.Trouble, "SplitLink: apps are not routed. Open it to see why"
 	}
 	if len(s.Apps) == 0 {

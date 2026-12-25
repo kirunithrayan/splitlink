@@ -43,9 +43,10 @@ const (
 // Close closes the programs' TCP connections over IPv4, except those within
 // this PC, and returns how many there were. It needs administrator rights.
 // Windows has no such call for IPv6, and none for UDP, which has no
-// connections. programs are full paths.
-func Close(programs []string) (int, error) {
-	rows, err := of(programs)
+// connections. programs are full paths. If from is given, only connections
+// from these addresses of this PC are closed.
+func Close(programs []string, from ...netip.Addr) (int, error) {
+	rows, err := of(programs, from)
 	if len(rows) == 0 {
 		return 0, err
 	}
@@ -55,7 +56,7 @@ func Close(programs []string) (int, error) {
 	}
 	// Windows gives the same answer when it is not allowed and when the
 	// connection is gone already, so look again.
-	now, err := of(programs)
+	now, err := of(programs, from)
 	if err != nil {
 		return 0, err
 	}
@@ -71,8 +72,8 @@ func Close(programs []string) (int, error) {
 	return len(rows), nil
 }
 
-// of lists the programs' connections.
-func of(programs []string) ([]row, error) {
+// of lists the programs' connections, from any address if from is empty.
+func of(programs []string, from []netip.Addr) ([]row, error) {
 	paths, names := map[string]bool{}, map[string]bool{}
 	for _, p := range programs {
 		paths[strings.ToLower(p)] = true
@@ -97,13 +98,18 @@ func of(programs []string) ([]row, error) {
 	all, err := table()
 	var out []row
 	for _, r := range all {
-		var ip [4]byte
-		binary.LittleEndian.PutUint32(ip[:], r.remoteIP)
-		if pids[r.pid] && r.state > listening && r.state < timeWait && !netip.AddrFrom4(ip).IsLoopback() {
+		if pids[r.pid] && r.state > listening && r.state < timeWait && !addr(r.remoteIP).IsLoopback() &&
+			(len(from) == 0 || slices.Contains(from, addr(r.localIP))) {
 			out = append(out, r)
 		}
 	}
 	return out, err
+}
+
+func addr(ip uint32) netip.Addr {
+	var b [4]byte
+	binary.LittleEndian.PutUint32(b[:], ip)
+	return netip.AddrFrom4(b)
 }
 
 func table() ([]row, error) {

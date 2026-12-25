@@ -2,13 +2,24 @@
 // nothing about proxies or networks: it opens ordinary sockets and prints
 // which public address the internet saw.
 //
-//	client who           one HTTPS request and one UDP exchange
-//	client call          one UDP socket, a datagram every 20 ms (like a voice call)
-//	client web           one request every 100 ms on one kept-alive connection
-//	client get <bytes>   one download
+//	client who            one HTTPS request and one UDP exchange
+//	client call           one UDP socket, a datagram every 20 ms (like a voice call)
+//	client web            one request every 100 ms on one kept-alive connection
+//	client get <bytes>    one download
+//	client knock <u> <w> <ip>
+//	                      a new UDP socket to server u and a new connection to web
+//	                      server w every 100 ms, and every 5 ms for half a second
+//	                      after this PC gets the address ip; prints "asked" and
+//	                      every answer
+//	client again <u>      a UDP socket to server u that is closed at once, and
+//	                      another on the same port 0.1, 0.5 and 1.5 s later; prints
+//	                      every answer
+//	client hold <w> <ip>  a new connection to web server w every 200 ms, or 10 ms as
+//	                      above, left open for 3 s; says when it was asked for, how
+//	                      long it took and lasted, and from where
 //
-// call and web run until their input closes. Lines start with the time in
-// nanoseconds.
+// call, web, knock, again and hold run until their input closes. Lines start with
+// the time in nanoseconds.
 package main
 
 import (
@@ -49,7 +60,121 @@ func main() {
 		web(stop)
 	case "get":
 		get(os.Args[2])
+	case "knock":
+		pace(stop, os.Args[4], 100*time.Millisecond, 5*time.Millisecond, func() { knock(os.Args[2], os.Args[3]) })
+	case "again":
+		pace(stop, "", 250*time.Millisecond, 0, func() { again(os.Args[2]) })
+	case "hold":
+		pace(stop, os.Args[3], 200*time.Millisecond, 10*time.Millisecond, func() { hold(os.Args[2]) })
 	}
+}
+
+// pace calls do every slow until stop, and every fast for half a second after
+// this PC gets the address ip. Asking fast all the time would use up Windows'
+// ports, and then programs get one that was in use a moment ago.
+func pace(stop chan struct{}, ip string, slow, fast time.Duration, do func()) {
+	had, quick, last := true, time.Time{}, time.Time{}
+	for t := time.NewTicker(5 * time.Millisecond); ; <-t.C {
+		select {
+		case <-stop:
+			return
+		default:
+		}
+		every := slow
+		if ip != "" {
+			c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP(ip)})
+			if err == nil {
+				c.Close()
+				if !had {
+					quick = time.Now()
+				}
+			}
+			had = err == nil
+			if time.Since(quick) < 500*time.Millisecond {
+				every = fast
+			}
+		}
+		if time.Since(last) >= every {
+			last = time.Now()
+			do()
+		}
+	}
+}
+
+func hold(web string) {
+	go func() {
+		asked := time.Now()
+		c, err := net.DialTimeout("tcp4", web, 2*time.Second)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		made := time.Now()
+		c.SetDeadline(made.Add(3 * time.Second))
+		c.Read(make([]byte, 1)) // the server waits for a question
+		say("held %d %d %d %s", asked.UnixNano(), made.Sub(asked).Milliseconds(), time.Since(made).Milliseconds(), c.LocalAddr())
+	}()
+}
+
+// again gives a redirector that remembers ports the chance to take the second
+// socket for the first, whose program it could not find because it was gone.
+func again(udp string) {
+	to := netip.MustParseAddrPort(udp)
+	for _, pause := range []time.Duration{100, 500, 1500} {
+		go func() {
+			c, err := net.ListenUDP("udp4", nil)
+			if err != nil {
+				return
+			}
+			c.WriteToUDPAddrPort(request(), to)
+			port := c.LocalAddr().(*net.UDPAddr).Port
+			c.Close()
+			time.Sleep(pause * time.Millisecond)
+			if c, err = net.ListenUDP("udp4", &net.UDPAddr{Port: port}); err != nil {
+				return
+			}
+			defer c.Close()
+			at, buf := time.Now(), make([]byte, 1500)
+			c.WriteToUDPAddrPort(request(), to)
+			c.SetDeadline(at.Add(time.Second))
+			if n, _, err := c.ReadFromUDPAddrPort(buf); err == nil {
+				say("udp answer to %d, %s, on a port used %d ms before", at.UnixNano(), mapped(buf[:n]), pause)
+			}
+		}()
+	}
+}
+
+// knock never keeps a socket: each one is a new chance to slip out over a
+// network that has just appeared.
+func knock(udp, web string) {
+	to := netip.MustParseAddrPort(udp)
+	say("asked")
+	go func() {
+		c, err := net.ListenUDP("udp4", nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(2 * time.Second))
+		c.WriteToUDPAddrPort(request(), to)
+		buf, at := make([]byte, 1500), time.Now()
+		if n, _, err := c.ReadFromUDPAddrPort(buf); err == nil {
+			say("udp answer to %d, %s", at.UnixNano(), mapped(buf[:n]))
+		}
+	}()
+	go func() {
+		at := time.Now()
+		c, err := net.DialTimeout("tcp4", web, 2*time.Second)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(2 * time.Second))
+		io.WriteString(c, "HEAD / HTTP/1.0\r\n\r\n")
+		if n, _ := c.Read(make([]byte, 100)); n > 0 {
+			say("web answer to %d, %d bytes", at.UnixNano(), n)
+		}
+	}()
 }
 
 func client() *http.Client {

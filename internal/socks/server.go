@@ -346,12 +346,24 @@ func (s *Server) vlog(format string, a ...any) {
 	}
 }
 
+// Refused reports that something else stopped the app because its binding
+// carries nothing: such an attempt never reaches the server.
+func (s *Server) Refused(proto string) {
+	if b := s.binding.Load(); !b.carries() {
+		s.refused(b, proto)
+	}
+}
+
 // refused logs that a rule or a missing network stopped an app. Apps retry
 // many times a second, so the same reason is logged once per refusalEvery,
 // with a count of the attempts in between.
-func (s *Server) refused(b *Binding, proto, why string) {
+func (s *Server) refused(b *Binding, proto string) {
 	if s.OnRefused != nil {
 		s.OnRefused(*b)
+	}
+	why := orWhy(b.Why, b.Name+" is not connected")
+	if b.Mode == ModeBlock {
+		why = orWhy(b.Why, "blocked by its rule")
 	}
 	key := proto + why
 	s.mu.Lock()
@@ -431,12 +443,12 @@ func (s *Server) connect(c net.Conn, target Addr) {
 	case b.Mode == ModeBlock:
 		s.Stats.TCPFailed.Add(1)
 		WriteReply(c, RepNotAllowed, Addr{})
-		s.refused(b, "TCP", orWhy(b.Why, "blocked by its rule"))
+		s.refused(b, "TCP")
 		return
 	case b.Mode == ModeNetwork && !b.Up:
 		s.Stats.TCPFailed.Add(1)
 		WriteReply(c, RepNetworkUnreachable, Addr{})
-		s.refused(b, "TCP", orWhy(b.Why, b.Name+" is not connected"))
+		s.refused(b, "TCP")
 		return
 	}
 
@@ -644,11 +656,11 @@ func (s *Server) udpAssociate(c net.Conn, req Addr) {
 	switch {
 	case b.Mode == ModeBlock:
 		WriteReply(c, RepNotAllowed, Addr{})
-		s.refused(b, "UDP", orWhy(b.Why, "blocked by its rule"))
+		s.refused(b, "UDP")
 		return
 	case b.Mode == ModeNetwork && !b.Up:
 		WriteReply(c, RepNetworkUnreachable, Addr{})
-		s.refused(b, "UDP", orWhy(b.Why, b.Name+" is not connected"))
+		s.refused(b, "UDP")
 		return
 	}
 	clientIP := c.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()

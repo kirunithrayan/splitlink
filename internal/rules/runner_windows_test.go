@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -44,7 +45,18 @@ type fakeRedirector struct {
 	configs []string // "" is nil: nothing redirected
 	fail    error    // for the next Reload
 	closed  bool
+	sees    map[uint64]bool // see Networks; nil is an error
 }
+
+func (f *fakeRedirector) Networks() (map[uint64]bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.sees == nil {
+		return nil, errors.New("no answer")
+	}
+	return maps.Clone(f.sees), nil
+}
+func (f *fakeRedirector) see(nets map[uint64]bool) { f.mu.Lock(); f.sees = nets; f.mu.Unlock() }
 
 func (f *fakeRedirector) Start(_ context.Context, c []byte) error {
 	f.mu.Lock()
@@ -122,6 +134,7 @@ func start(t *testing.T, rules string) *fixture {
 
 func (f *fixture) setNets(a, b bool) {
 	f.nets = []netinfo.Adapter{network(guidA, "A", "127.0.0.2", a), network(guidB, "B", "127.0.0.3", b)}
+	f.nets[0].LUID, f.nets[1].LUID = 1, 2
 }
 
 func (f *fixture) write(s string) {

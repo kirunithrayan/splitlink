@@ -17,6 +17,7 @@ import (
 
 	"splitlink/internal/api"
 	"splitlink/internal/engine"
+	"splitlink/internal/firewall"
 	"splitlink/internal/netinfo"
 	"splitlink/internal/netmgr"
 	"splitlink/internal/pipe"
@@ -73,10 +74,18 @@ type fakeGuard struct {
 	now []string
 }
 
-func (g *fakeGuard) Block(p []string) error { g.mu.Lock(); g.now = p; g.mu.Unlock(); return nil }
-func (g *fakeGuard) Unblock() error         { return g.Block(nil) }
-func (g *fakeGuard) Close() error           { return g.Block(nil) }
-func (g *fakeGuard) blocked() int           { g.mu.Lock(); defer g.mu.Unlock(); return len(g.now) }
+func (g *fakeGuard) Block(offline, redirected []string, covered []uint64) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.now = offline; len(covered) == 0 {
+		g.now = append(g.now, redirected...)
+	}
+	return nil
+}
+func (g *fakeGuard) Unblock() error                             { return g.Block(nil, nil, nil) }
+func (g *fakeGuard) Close() error                               { return g.Unblock() }
+func (g *fakeGuard) Attempts() (<-chan firewall.Attempt, error) { return nil, nil }
+func (g *fakeGuard) blocked() int                               { g.mu.Lock(); defer g.mu.Unlock(); return len(g.now) }
 
 type fakeRedirector struct{ slow time.Duration }
 
@@ -88,7 +97,8 @@ func (f *fakeRedirector) Reload(context.Context, []byte) error {
 func (f *fakeRedirector) Watch(ctx context.Context, _ time.Duration, _ func(), _ func(time.Duration)) {
 	<-ctx.Done()
 }
-func (f *fakeRedirector) Close() error { return nil }
+func (f *fakeRedirector) Networks() (map[uint64]bool, error) { return map[uint64]bool{1: true}, nil }
+func (f *fakeRedirector) Close() error                       { return nil }
 
 var beds, pipes atomic.Int32
 

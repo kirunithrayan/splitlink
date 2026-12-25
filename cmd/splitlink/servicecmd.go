@@ -214,6 +214,9 @@ func serviceStatus() int {
 	if s.Held {
 		fmt.Println("The redirector is not running right now. Managed apps are blocked meanwhile, unless their rule lets them use the default network.")
 	}
+	if s.Unseen != "" {
+		fmt.Printf("Managed apps are blocked on %s, the network Windows uses now, because the redirector does not see it. Apps whose rule allows the default network still work there.\n", s.Unseen)
+	}
 	printDefault(s)
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "\nNETWORK\tADAPTER\tSTATUS\tIPV4")

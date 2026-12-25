@@ -149,6 +149,13 @@ func (e *Engine) usable(guid string) (socks.Binding, bool) {
 	return b, b.Has4() || b.Has6()
 }
 
+// Usable reports whether a network can carry an app's traffic, as far as its
+// addresses and routes tell.
+func Usable(a netinfo.Adapter) bool {
+	b := BindingFor(a, "")
+	return a.Up && a.Type != "loopback" && (b.Has4() || b.Has6())
+}
+
 // bindingFor computes an app's binding from its route and the networks.
 func (e *Engine) bindingFor(a *appState) socks.Binding {
 	switch a.Route.Kind {
@@ -342,6 +349,18 @@ func (e *Engine) move(id string, to Route, evenIfDown bool) (SwitchResult, error
 	e.mu.Unlock()
 	e.emit([]Event{ev})
 	return res, nil
+}
+
+// Refused reports an attempt to go online that never reached the app's port,
+// because Windows' firewall stopped it. If the app's route carries nothing
+// now, it is logged and told like one that did.
+func (e *Engine) Refused(id, proto string) {
+	e.mu.Lock()
+	a := e.apps[id]
+	e.mu.Unlock()
+	if a != nil {
+		a.srv.Refused(proto)
+	}
 }
 
 // blocked tells the user, once per switch and hour, that an app wanted to

@@ -395,14 +395,20 @@ func TestAdminRedirect(t *testing.T) {
 	}
 	cmd("status")
 
-	// 5. Block: nothing gets out, on any network.
+	// 5. Block: nothing gets out, on any network, and the user hears of it.
+	p.said("")
 	at = cmd("switch web block")
 	web.await(t, at, "error", 15*time.Second)
 	cmd("switch call block")
+	again := startApp(t, webExe, "again", knockUDP)
 	time.Sleep(time.Second)
 	blocked := time.Now()
 	time.Sleep(3 * time.Second)
-	for name, a := range map[string]*testApp{"call": call, "web": web} {
+	if !p.said("web tried to go online and was blocked by its rule") {
+		t.Error("nobody heard that the blocked app tried to go online")
+	}
+	again.stop()
+	for name, a := range map[string]*testApp{"call": call, "web": web, "again": again} {
 		for text, n := range a.summary(blocked) {
 			if !strings.HasPrefix(text, "error") {
 				t.Errorf("%s got %d answers while blocked: %s", name, n, text)

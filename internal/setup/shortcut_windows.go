@@ -25,6 +25,10 @@ var (
 // object is a COM object: its first field points to its methods.
 type object struct{ methods *[32]uintptr }
 
+// call passes pointers on as numbers. The directive keeps what they point at
+// alive and in one place meanwhile.
+//
+//go:uintptrescapes
 func (o *object) call(method int, args ...uintptr) error {
 	r, _, _ := syscall.SyscallN(o.methods[method], append([]uintptr{uintptr(unsafe.Pointer(o))}, args...)...)
 	if int32(r) < 0 {

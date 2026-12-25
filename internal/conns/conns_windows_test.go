@@ -5,6 +5,7 @@ package conns
 import (
 	"errors"
 	"net"
+	"net/netip"
 	"os"
 	"strings"
 	"testing"
@@ -65,7 +66,7 @@ func TestCloseOldConnections(t *testing.T) {
 	c := connect(t, ip)
 	port := c.LocalAddr().(*net.TCPAddr).Port
 	has := func() bool {
-		rows, err := of([]string{strings.ToUpper(me)})
+		rows, err := of([]string{strings.ToUpper(me)}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -83,8 +84,14 @@ func TestCloseOldConnections(t *testing.T) {
 	if !has() {
 		t.Fatal("this program's connection was not found")
 	}
-	if rows, err := of([]string{`C:\elsewhere\` + me[strings.LastIndex(me, `\`)+1:]}); err != nil || len(rows) != 0 {
+	if rows, err := of([]string{`C:\elsewhere\` + me[strings.LastIndex(me, `\`)+1:]}, nil); err != nil || len(rows) != 0 {
 		t.Errorf("a program with the same name in another folder: %d connections, %v", len(rows), err)
+	}
+
+	for from, want := range map[string]bool{ip: true, "192.0.2.77": false} {
+		if rows, err := of([]string{me}, []netip.Addr{netip.MustParseAddr(from)}); err != nil || len(rows) > 0 != want {
+			t.Errorf("only from %s: %d connections, %v", from, len(rows), err)
+		}
 	}
 
 	n, err := Close([]string{me})

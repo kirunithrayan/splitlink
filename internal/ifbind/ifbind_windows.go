@@ -55,7 +55,9 @@ func control(ifIndex uint32) func(network, address string, c syscall.RawConn) er
 // DialerFor returns a net.Dialer for network ("tcp", "tcp4", "udp6", ...)
 // whose sockets are bound to src (if valid) and forced onto ifIndex. Both
 // are used: the source bind picks the address, the option pins the route
-// lookup to the interface.
+// lookup to the interface. The address alone is not enough: Intel's
+// Connectivity Performance Suite, which comes with some laptops, moved such
+// connections to the default network here, and they never opened.
 func DialerFor(network string, src netip.Addr, ifIndex uint32) *net.Dialer {
 	d := &net.Dialer{Control: control(ifIndex)}
 	if src.IsValid() {

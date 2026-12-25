@@ -274,7 +274,10 @@ type Status struct {
 	Problem string `json:"problem,omitempty"`
 	// Held: managed apps are blocked for the moment, because the
 	// redirector does not run.
-	Held         bool      `json:"held,omitempty"`
+	Held bool `json:"held,omitempty"`
+	// Unseen is the network Windows uses now, if the redirector does not
+	// notice it. Managed apps are blocked on it.
+	Unseen       string    `json:"unseen,omitempty"`
 	RulesFile    string    `json:"rulesFile"`
 	RulesMistake string    `json:"rulesMistake,omitempty"`
 	Default      Default   `json:"default"`

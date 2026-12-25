@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,9 +56,9 @@ type Core struct {
 	OpenRedirector func(logf func(string, ...any)) (rules.Redirector, error)
 	Adapters       func() []netinfo.Adapter
 	Free           func(port uint16) bool
-	CloseOld       func(programs []string) (int, error) // see rules.Runner
-	Every          time.Duration                        // how often the networks are looked at
-	Retry          time.Duration                        // when to try again after routing could not start
+	CloseOld       func(programs []string, from ...netip.Addr) (int, error) // see rules.Runner
+	Every          time.Duration                                            // how often the networks are looked at
+	Retry          time.Duration                                            // when to try again after routing could not start
 
 	log     *journal
 	shipped *protect.List
@@ -604,7 +605,7 @@ func (c *Core) status() *api.Status {
 	adapters := c.Adapters()
 	var cfg *config.Config
 	if run != nil {
-		cfg, s.RulesMistake, s.Held = run.Config(), run.Mistake(), run.Held()
+		cfg, s.RulesMistake, s.Held, s.Unseen = run.Config(), run.Mistake(), run.Held(), run.Unseen()
 	} else {
 		var err error
 		if cfg, _, err = rules.Load(c.RulesFile, adapters, c.Free); err != nil {

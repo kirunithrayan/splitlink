@@ -83,6 +83,7 @@ export interface Status {
   paused?: boolean;
   problem?: string;
   held?: boolean;
+  unseen?: string;
   rulesFile: string;
   rulesMistake?: string;
   default: Default;

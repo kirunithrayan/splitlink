@@ -465,8 +465,16 @@ func TestBlockedAppIsReportedOnce(t *testing.T) {
 		t.Errorf("reported %d times, want 1: %q", n, rec.texts())
 	}
 	e.Switch("a", Via(lo1))
+	e.Refused("a", "TCP") // too late: it may go online now
 	e.Switch("a", BlockRoute())
+	if n := count(); n != 1 {
+		t.Errorf("after switches: %d reports, want 1", n)
+	}
+	for range 3 { // Windows' firewall can be what stops it
+		e.Refused("a", "UDP")
+	}
 	connect(t, e, "a", srv)
+	e.Refused("nobody", "TCP")
 	if n := count(); n != 2 {
 		t.Errorf("after a new switch to block: %d reports, want 2", n)
 	}

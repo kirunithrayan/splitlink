@@ -64,9 +64,9 @@ through any connected network, and switches it live at any time. Go (module
    back by itself. Not tested: starting with Windows after a reboot (Phase 7).
 7. Installer. IN PROGRESS. Built and tested (2026-12-25, both networks): install,
    update, uninstall with and without the rules, setup's windows, and a killed
-   service and redirector. Still to do: a real installation and a restart
-   (`bin\data\phase7`: `before.ps1`, then restart, then `after.ps1`). Never
-   tested: the WebView2 download from Microsoft, and removing the driver.
+   service and redirector, then a real installation and a real update. Still to do:
+   a restart (`bin\data\phase7`: `ready.ps1`, then restart, then `after.ps1`).
+   Never tested: the WebView2 download from Microsoft, and removing the driver.
 
 Do not start the UI until Phase 3 is proven to work.
 
@@ -78,7 +78,7 @@ Do not start the UI until Phase 3 is proven to work.
   (both programs, `uninstall.exe`, `licences.txt` and `SplitLink-Setup.exe`, with
   icon and version from `internal/brand`). It downloads no
   build program: esbuild and winres are Go libraries. `-preview 8931` serves the
-  window with made-up data (`?scene=empty|off|drop|problem|missing|stopped|silent`,
+  window with made-up data (`?scene=empty|off|drop|problem|unseen|missing|stopped|silent`,
   `&theme=dark`). Data lives in `bin\data` (or `SPLITLINK_HOME`).
 - Unit tests: `go test -short ./...`. Live tests (internet, every connected
   network, a few MB of downloads): `go test ./...`.
@@ -95,6 +95,10 @@ Do not start the UI until Phase 3 is proven to work.
   wait for them to settle; Windows' automatic WiFi metric moves with link speed
   (30 to 45). Compare proxy and direct traffic interleaved or at the same
   moment, never back to back.
+- Intel's Connectivity Performance Suite (on this PC) moves connections that are
+  bound to WiFi by their address alone onto the default network, where they hang.
+  `ifbind` also sets `IP_UNICAST_IF`, and those are left alone (3 of 3 measured).
+  Always use `ifbind`, also in tests. Do not stop or remove Intel's suite.
 - Redirector: ProxiFyre 2.11.0 with Windows Packet Filter 3.6.2.1, installed
   separately by the user (`internal/redirect` writes its configuration, runs
   its service and restores both). It reads its configuration only at start.
@@ -120,13 +124,36 @@ Do not start the UI until Phase 3 is proven to work.
   spell one path differently, and a "new" program restarts ProxiFyre.
 - Do not repeat `TestFiftySwitchesNoLeaks` dozens of times at once: it uses up
   Windows' 16,384 temporary ports for two minutes and then everything fails.
-- Adding or removing a managed app restarts ProxiFyre: 1.4 to 3.3 s measured.
+- Adding or removing a managed app restarts ProxiFyre: 1.4 to 4.9 s measured.
   Managed apps are blocked for that time, except those whose route is the
   default network or whose rule allows falling back. Protected programs are
   never blocked.
 - `internal/firewall` uses a dynamic WFP session: the block ends with the
   process that made it. So the runner leaves it on after a failed start, and
   whoever owns the guard decides.
+- ProxiFyre notices a network 0.1 to 0.15 s after programs can use it. Before
+  this was handled, a blocked app got 40 answers through in three tries. So
+  managed apps (except those that may use the default network) are always blocked,
+  except on networks where the driver says that ProxiFyre gets what programs send:
+  `redirect.Networks` reads that (flag 1 of an adapter's mode; it changes
+  nothing), `Runner.follow` keeps the block in step. If Windows' own network stays
+  unnoticed, the redirector is restarted once, then the status says so (`unseen`).
+  Not tested with a VPN. `TestAdminNewNetwork` turns the other network off and on
+  four times: nothing slipped out, other sessions paused 0.4 s at most, and the app
+  on that network was back 1 to 2.3 s after it had an address again.
+- ProxiFyre lets a packet pass if it cannot find its program (the socket was
+  closed right after sending), and then everything from the same port for 2 s
+  (`process_lookup.h`, `socks_local_router.h`; no setting changes it). A blocked
+  program that used one UDP port twice within 2 s got 12 of 12 answers. So a strict
+  app without a network of its own (rule Block, or its network is down) is kept
+  offline by `internal/firewall`, not by the proxy: `Runner.enforce`. For an app on
+  another network than the default nothing can: below WFP both look the same. Never
+  add a rule for programs ProxiFyre cannot name; protected games would match it.
+- Attempts of offline apps never reach the engine. Windows' firewall reports them
+  (`firewall.Attempts`), and `Engine.Refused` logs and tells them as before.
+- Memory that Windows gets by address inside a structure must not be on a stack:
+  Go moves stacks. Helpers that pass pointers as `uintptr` need
+  `//go:uintptrescapes`.
 - The service (`internal/service`): `Core` has no Windows service code and is
   tested through a real pipe with stand-ins. Its files are in
   `C:\Program Files\SplitLink` (program) and `C:\ProgramData\SplitLink`
@@ -155,7 +182,11 @@ Do not start the UI until Phase 3 is proven to work.
   (elevated, 65 to 100 s each, need both networks and no protected game
   running). `TestAdminService` runs the commands as a normal user and must see
   no answer over the wrong network.
-- Live tests share adapter counters: never run two of them at the same time.
+- Live tests share adapter counters: never run two of them at the same time. Count
+  a download from before its connection opens: up to 2 MB were seen waiting in the
+  PC's memory, so the app can read more in a moment than the adapter counts then.
+- Do not run two `go test ./internal/rules` at the same time: both use the ports
+  from 10801.
 - The app (`cmd/splitlink-app`, Wails 3.2.0) runs as a normal user and only
   sends `api.Request`s. `internal/desktop` holds what it decides (tray lines,
   notices, state) without Wails, so it is tested without a window. `ui/src/api.ts`

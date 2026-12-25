@@ -121,6 +121,15 @@ func startSplitlinkIn(t *testing.T, exe, home string, newGroup, input bool, args
 	return p
 }
 
+// said reports whether the program has printed substr since the last line that
+// somebody waited for.
+func (p *proc) said(substr string) (yes bool) {
+	for len(p.lines) > 0 {
+		yes = strings.Contains(<-p.lines, substr) || yes
+	}
+	return yes
+}
+
 func (p *proc) waitFor(t *testing.T, substr string, d time.Duration) {
 	t.Helper()
 	deadline := time.After(d)

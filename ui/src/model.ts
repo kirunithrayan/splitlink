@@ -42,6 +42,7 @@ export function appState(a: App, state: State): { text: string; mood: Mood } {
   const route = routeOf(a);
   if (route === "block") return { text: "Kept offline", mood: "calm" };
   const net = s.networks.find((n) => sameRoute(n.guid, route));
+  if (s.unseen && net && a.onDrop !== "fallback") return { text: `Blocked on ${s.unseen}`, mood: "halt" };
   if (net && !net.connected) {
     return a.onDrop === "fallback"
       ? { text: "On the default network for now", mood: "warn" }
