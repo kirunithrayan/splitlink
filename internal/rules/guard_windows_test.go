@@ -109,6 +109,18 @@ func TestManagedAppsAreBlockedWithoutTheRedirector(t *testing.T) {
 	f.OpenRedirector = func() (Redirector, error) { return d, nil }
 	f.Guard = g
 	f.Logf = func(string, ...any) {}
+	var closed []string // whose old connections were closed, and what was still blocked then
+	f.CloseOld = func(programs []string) (int, error) {
+		var names []string
+		for _, p := range programs {
+			names = append(names, strings.TrimSuffix(filepath.Base(p), ".exe"))
+		}
+		slices.Sort(names)
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		closed = append(closed, strings.Join(names, " ")+" / "+g.now)
+		return 0, nil
+	}
 	c := &config.Config{Version: 1, Networks: map[string]*config.Network{}, Apps: map[string]*config.App{}}
 	for _, a := range []struct{ name, route, drop string }{
 		{"strict", guidA, "block"}, {"lenient", guidA, "fallback"}, {"normal", "default", ""}, {"never", "block", ""},
@@ -128,6 +140,9 @@ func TestManagedAppsAreBlockedWithoutTheRedirector(t *testing.T) {
 	defer f.Stop()
 	if got := g.took(); got != "never strict, -" {
 		t.Errorf("while starting, blocked %q", got)
+	}
+	if want := []string{"lenient never normal strict / never strict"}; !slices.Equal(closed, want) {
+		t.Errorf("old connections were closed for %q, want %q", closed, want)
 	}
 
 	// Adding an app: the new list counts, and only for the restart.

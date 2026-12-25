@@ -13,6 +13,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"splitlink/internal/conns"
 	"splitlink/internal/engine"
 	"splitlink/internal/firewall"
 	"splitlink/internal/netinfo"
@@ -80,6 +81,7 @@ func cmdEngine(args []string) int {
 			defer g.Close()
 			run.Guard = g
 		}
+		run.CloseOld = conns.Close
 		run.OpenRedirector = func() (rules.Redirector, error) {
 			r, err := openRedirector(logf)
 			if err != nil {
@@ -95,8 +97,6 @@ func cmdEngine(args []string) int {
 	}
 	if len(run.Config().Apps) == 0 {
 		fmt.Println("No managed apps yet. Add one from another window: splitlink app add <name> <program.exe or full path>")
-	} else if *redir {
-		fmt.Println("An app that is already running keeps its open connections as they are; restart it to move everything.")
 	}
 	printApps(run)
 	fmt.Println("Only programs on this PC can use these ports (127.0.0.1). Each app keeps its port on every route.")

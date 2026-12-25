@@ -90,7 +90,7 @@ func cmdApp(args []string) int {
 				return failed(err)
 			}
 		}
-		return switchApps([]string{pos[0]}, pos[1])
+		return switchApps([]string{pos[0]}, pos[1], false)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown app command %q (list, add, remove, route)\n", args[0])
 		return 2
@@ -124,18 +124,22 @@ func savedApps() ([]api.App, error) {
 // ---- splitlink switch ----
 
 func cmdSwitch(args []string) int {
+	temporary := len(args) > 0 && args[0] == "--temporary"
+	if temporary {
+		args = args[1:]
+	}
 	if len(args) < 2 {
-		fmt.Fprintln(os.Stderr, `usage: splitlink switch <app>[,<app>...] <network|default|block>`)
+		fmt.Fprintln(os.Stderr, `usage: splitlink switch [--temporary] <app>[,<app>...] <network|default|block>`)
 		return 2
 	}
-	return switchApps(strings.Split(strings.Join(args[:len(args)-1], " "), ","), args[len(args)-1])
+	return switchApps(strings.Split(strings.Join(args[:len(args)-1], " "), ","), args[len(args)-1], temporary)
 }
 
-func switchApps(apps []string, route string) int {
+func switchApps(apps []string, route string, temporary bool) int {
 	for i := range apps {
 		apps[i] = strings.TrimSpace(apps[i])
 	}
-	r, err := request(api.Request{Cmd: api.CmdSwitch, Apps: apps, Route: route})
+	r, err := request(api.Request{Cmd: api.CmdSwitch, Apps: apps, Route: route, Temporary: temporary})
 	if err != nil {
 		return failed(err)
 	}
@@ -150,6 +154,8 @@ func switchApps(apps []string, route string) int {
 			code = 1
 		case m.Unchanged:
 			fmt.Printf("%s is already on %s.\n", m.App, m.Now)
+		case m.Now != "" && temporary:
+			fmt.Printf("%s -> %s until it is closed (the saved rule stays). %d connections reconnect, %d calls or streams moved.\n", m.App, m.Now, m.TCP, m.UDP)
 		case m.Now != "":
 			fmt.Printf("%s -> %s (rule saved). %d connections reconnect, %d calls or streams moved.\n", m.App, m.Now, m.TCP, m.UDP)
 		default:

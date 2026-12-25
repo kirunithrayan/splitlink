@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -375,6 +376,12 @@ func TestProtectedAppsAreLeftAlone(t *testing.T) {
 
 // play starts a copy of this program at dir\\name.
 func play(t *testing.T, dir, name string) string {
+	exe, _ := playUntil(t, dir, name)
+	return exe
+}
+
+// playUntil is play with a way to end the program.
+func playUntil(t *testing.T, dir, name string) (path string, end func()) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -394,8 +401,9 @@ func play(t *testing.T, dir, name string) string {
 	if err := cmd.Start(); err != nil {
 		t.Skipf("Windows did not run the copy: %v", err)
 	}
-	t.Cleanup(func() { in.Close(); cmd.Wait() })
-	return exe
+	end = sync.OnceFunc(func() { in.Close(); cmd.Wait() })
+	t.Cleanup(end)
+	return exe, end
 }
 
 // A program known only by its file name is not redirected before its folder
@@ -456,4 +464,66 @@ func TestAnotherSpellingIsNotANewProgram(t *testing.T) {
 	f.look()
 	f.edit(func(c *config.Config) { c.Apps["s"].Route = guidA })
 	f.want("switched and edited", 1, "s:A")
+}
+
+func TestTemporaryRouteEndsWithTheApp(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "slt-temp.exe")
+	f := start(t, `{"apps": {"chat": {"name": "Chat", "match": `+strconv.Quote(exe)+`, "route": "A"}}}`)
+	f.closedFor = 0
+	saved := func() string { c, _ := config.Load(f.path); return c.Apps["chat"].Route }
+	temporarily := func(to engine.Route) {
+		t.Helper()
+		if _, err := f.SwitchTemporarily("chat", to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	temporarily(engine.Via(guidB))
+	f.look()
+	f.look()
+	f.want("not started yet", 1, "chat:B")
+	if saved() != guidA || f.Temporary()["chat"] != guidB {
+		t.Errorf("saved %s, temporary %v", saved(), f.Temporary())
+	}
+	_, end := playUntil(t, dir, "slt-temp.exe")
+	f.look()
+	f.look()
+	f.want("running", 1, "chat:B")
+	end()
+	f.look()
+	f.look()
+	f.want("closed", 1, "chat:A")
+	if len(f.Temporary()) != 0 || !f.logged("Chat was closed, so its temporary route ended") {
+		t.Errorf("temporary %v, log %q", f.Temporary(), f.log)
+	}
+
+	// The saved network is gone when the app closes: its rule counts then.
+	temporarily(engine.Via(guidB))
+	f.setNets(false, true)
+	f.Engine.SetAdapters(f.nets)
+	_, end = playUntil(t, dir, "slt-temp.exe")
+	f.look()
+	end()
+	f.look()
+	f.look()
+	if s, _ := f.Engine.App("chat"); !strings.HasPrefix(s.Effective, "blocked: A is not connected") {
+		t.Errorf("chat is on %q", s.Effective)
+	}
+	f.setNets(true, true)
+	f.Engine.SetAdapters(f.nets)
+
+	// A switch that is saved ends it, and so does a new rule.
+	temporarily(engine.Via(guidB))
+	if _, err := f.Switch("chat", engine.BlockRoute()); err != nil || len(f.Temporary()) != 0 || saved() != "block" {
+		t.Errorf("%v; temporary %v, saved %s", err, f.Temporary(), saved())
+	}
+	temporarily(engine.Via(guidB))
+	f.edit(func(c *config.Config) { c.Apps["chat"].Route = guidA })
+	if f.want("new rule", 1, "chat:A"); len(f.Temporary()) != 0 {
+		t.Errorf("temporary %v", f.Temporary())
+	}
+	temporarily(engine.Via(guidA)) // the saved route
+	if len(f.Temporary()) != 0 {
+		t.Errorf("the saved route counts as temporary: %v", f.Temporary())
+	}
 }

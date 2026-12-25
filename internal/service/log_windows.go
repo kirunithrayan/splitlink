@@ -37,6 +37,7 @@ func newJournal(path string) *journal { return &journal{path: path, fresh: make(
 // kinds are the words SplitLink's packages begin a message with.
 var kinds = []struct{ word, kind string }{
 	{"WARNING: ", "warning"}, {"error: ", "error"}, {"PROTECTED: ", "protected"}, {"note: ", "info"},
+	{"restart: ", api.EventRestart},
 }
 
 func (j *journal) logf(format string, a ...any) {

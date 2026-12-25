@@ -113,6 +113,9 @@ type Server struct {
 	// Logf receives failures (always) and per-connection lines (Verbose).
 	Logf    func(format string, args ...any)
 	Verbose bool
+	// OnRefused, if set, is called for every attempt that a rule or a
+	// missing network stopped.
+	OnRefused func(b Binding)
 	// Resolve replaces network-DNS resolution (used by tests).
 	Resolve func(ctx context.Context, host string, b *Binding) ([]netip.Addr, error)
 	// DialTimeout bounds each outbound connection attempt (default 10s).
@@ -347,6 +350,9 @@ func (s *Server) vlog(format string, a ...any) {
 // many times a second, so the same reason is logged once per refusalEvery,
 // with a count of the attempts in between.
 func (s *Server) refused(b *Binding, proto, why string) {
+	if s.OnRefused != nil {
+		s.OnRefused(*b)
+	}
 	key := proto + why
 	s.mu.Lock()
 	if s.refusals == nil {

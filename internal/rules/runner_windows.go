@@ -70,6 +70,9 @@ type Runner struct {
 	// not run, unless their rule lets them use the default network. After
 	// Start fails it still does; that ends when the guard is closed.
 	Guard Guard
+	// CloseOld, if not nil, closes the connections programs have. It runs
+	// whenever the redirector is ready: it only takes over new ones.
+	CloseOld func(programs []string) (int, error)
 	// LastGood, if not empty, is where a copy of the rules in force is
 	// kept. Start uses it if the rules file has a mistake in it.
 	LastGood string
@@ -79,6 +82,9 @@ type Runner struct {
 	path    string
 	shipped *protect.List
 	every   time.Duration // how often the file is looked at
+	// closedFor is how long an app must be gone to count as closed, and not
+	// as restarting.
+	closedFor time.Duration
 
 	names  atomic.Pointer[config.Config] // for NetworkName, which must not lock
 	seenAs atomic.Pointer[view]
@@ -92,7 +98,8 @@ type Runner struct {
 	protected map[string]string // app key -> why its rule is not used
 	waiting   map[string]bool   // saved route not in force: its network is down
 	missing   map[string]bool   // app key -> its program was not found yet
-	checked   map[string]bool   // running programs already checked, by id and path
+	temp      map[string]*temporary
+	checked   map[string]bool // running programs already checked, by id and path
 	redir     Redirector
 	redirCfg  []byte    // what decides whether the redirector must restart
 	again     time.Time // when to repeat a restart that failed, or zero
@@ -112,13 +119,14 @@ type guarded struct {
 	patterns []string // full paths, maybe with wildcards
 	never    *protect.List
 	at       []string // the files they matched when last looked at
+	all      []string // like patterns, but of every managed app
 }
 
 // find looks for the programs now. A protected one is not touched, not even
 // blocked.
-func (g *guarded) find() []string {
+func (g *guarded) find(patterns []string) []string {
 	var out []string
-	for _, p := range g.patterns {
+	for _, p := range patterns {
 		for _, at := range protect.Locate(p, nil) {
 			if g.never.Program(at) == "" {
 				out = append(out, at)
@@ -128,15 +136,28 @@ func (g *guarded) find() []string {
 	return out
 }
 
+// temporary is a route that is used until the app has been closed. It is
+// not in the rules file.
+type temporary struct {
+	to   engine.Route
+	seen bool      // the app was running since
+	gone time.Time // since when it is not, or zero
+}
+
 // view is what others may ask about, also while the redirector restarts.
 type view struct {
 	protected        map[string]string
+	temporary        map[string]string // app key -> route
 	missing, waiting map[string]bool
 	mistake          string
 }
 
 func (r *Runner) show() {
-	r.seenAs.Store(&view{maps.Clone(r.protected), maps.Clone(r.missing), maps.Clone(r.waiting), r.mistake})
+	temp := map[string]string{}
+	for k, t := range r.temp {
+		temp[k] = t.to.String()
+	}
+	r.seenAs.Store(&view{maps.Clone(r.protected), temp, maps.Clone(r.missing), maps.Clone(r.waiting), r.mistake})
 }
 
 type target struct {
@@ -153,7 +174,7 @@ func NewRunner(path string, eng *engine.Engine) *Runner {
 		Adapters: func() []netinfo.Adapter { a, _ := netinfo.List(); return a },
 		managed:  map[string]target{}, protected: map[string]string{},
 		waiting: map[string]bool{}, missing: map[string]bool{}, checked: map[string]bool{},
-		games: map[string]bool{},
+		games: map[string]bool{}, temp: map[string]*temporary{}, closedFor: 5 * time.Second,
 	}
 	eng.NetworkName = r.networkName
 	r.show()
@@ -214,22 +235,20 @@ func (r *Runner) load(adapters []netinfo.Adapter) (cfg *config.Config, changed, 
 // not run: those whose rule never lets them use the default network. While
 // it does not run, the change counts at once.
 func (r *Runner) shield() {
-	if r.Guard == nil {
-		return
-	}
 	g := guarded{never: ProtectedList(r.shipped, r.cfg)}
 	for _, k := range keys(r.managed) {
+		g.all = append(g.all, r.managed[k].programs...)
 		s, ok := r.Engine.App(k)
 		if !ok || s.Route.Kind == engine.RouteDefault || s.Route.Kind == engine.RouteNetwork && s.OnDrop == engine.DropFallback {
 			continue
 		}
 		g.patterns = append(g.patterns, r.managed[k].programs...)
 	}
-	g.at = g.find()
+	g.at = g.find(g.patterns)
 	r.gap.Lock()
 	defer r.gap.Unlock()
 	r.guarded = g
-	if r.open {
+	if r.open && r.Guard != nil {
 		r.block(g.at)
 	}
 }
@@ -250,7 +269,7 @@ func (r *Runner) openGap() {
 // lookAgain also blocks programs that appeared since, such as a managed
 // app's new version.
 func (r *Runner) lookAgain() {
-	if at := r.guarded.find(); !slices.Equal(at, r.guarded.at) {
+	if at := r.guarded.find(r.guarded.patterns); !slices.Equal(at, r.guarded.at) {
 		r.guarded.at = at
 		r.block(at)
 	}
@@ -262,12 +281,27 @@ func (r *Runner) block(programs []string) {
 	}
 }
 
+// closeGap ends the block because the redirector runs. Before that it
+// closes the connections apps made without it: they would stay on whatever
+// network they use. It must not lock r.mu.
 func (r *Runner) closeGap() {
+	r.gap.Lock()
+	defer r.gap.Unlock()
+	if r.CloseOld != nil {
+		if n, err := r.CloseOld(r.guarded.find(r.guarded.all)); err != nil {
+			r.Logf("WARNING: some connections that apps had before could not be closed: %v. Restart those apps", err)
+		} else if n > 0 {
+			r.Logf("closed %d connection(s) that apps had before, so that they connect again by their rules", n)
+		}
+	}
+	r.unblock()
+}
+
+// unblock needs r.gap.
+func (r *Runner) unblock() {
 	if r.Guard == nil {
 		return
 	}
-	r.gap.Lock()
-	defer r.gap.Unlock()
 	r.open = false
 	if err := r.Guard.Unblock(); err != nil {
 		r.Logf("error: managed apps are still blocked: %v", err)
@@ -391,10 +425,12 @@ func (r *Runner) stop(unblock bool) error {
 		r.redir = nil
 	}
 	if unblock {
-		r.closeGap()
+		r.gap.Lock()
+		r.unblock()
+		r.gap.Unlock()
 	}
 	r.Engine.Close()
-	r.managed = map[string]target{}
+	r.managed, r.temp = map[string]target{}, map[string]*temporary{}
 	return err
 }
 
@@ -426,6 +462,9 @@ func (r *Runner) check(ctx context.Context, programs bool) {
 		r.apply(ctx, cfg)
 	} else if programs && r.newPrograms() {
 		r.apply(ctx, r.cfg)
+	}
+	if programs {
+		r.endTemporary()
 	}
 	if programs && r.redir != nil {
 		r.warnGames()
@@ -672,7 +711,7 @@ func (r *Runner) reload(ctx context.Context) {
 		r.Logf("no app is redirected now")
 	default:
 		r.closeGap()
-		r.Logf("the redirector restarted for the new list of apps, which took %.1f s. Managed apps that were connected have to reconnect; meanwhile they %s", time.Since(began).Seconds(), r.meanwhile())
+		r.Logf("restart: the redirector restarted for the new list of apps, which took %.1f s. Managed apps that were connected have to reconnect; meanwhile they %s", time.Since(began).Seconds(), r.meanwhile())
 	}
 }
 
@@ -743,6 +782,7 @@ func (r *Runner) add(key string, a *config.App, t target) error {
 func (r *Runner) remove(key string) {
 	delete(r.managed, key)
 	delete(r.waiting, key)
+	delete(r.temp, key)
 	if err := r.Engine.Remove(key); err != nil && !errors.Is(err, engine.ErrUnknownApp) {
 		r.Logf("error: closing the port of %s: %v", key, err)
 	}
@@ -752,6 +792,7 @@ func (r *Runner) remove(key string) {
 // stays where it is and moves when the network connects.
 func (r *Runner) route(key string) {
 	a := r.cfg.Apps[key]
+	delete(r.temp, key)
 	to, err := engine.ParseRoute(a.Route)
 	if err == nil {
 		_, err = r.Engine.Switch(key, to) // the engine reports the move
@@ -785,8 +826,71 @@ func (r *Runner) Switch(name string, to engine.Route) (engine.SwitchResult, erro
 		return res, err
 	}
 	delete(r.waiting, key)
+	delete(r.temp, key)
 	r.shield()
 	return res, r.save(key, func(a *config.App) { a.Route = to.String() })
+}
+
+// SwitchTemporarily moves an app until it has been closed; the saved rule
+// stays. It also ends if routing stops.
+func (r *Runner) SwitchTemporarily(name string, to engine.Route) (engine.SwitchResult, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	defer r.show()
+	key, err := r.find(name)
+	if err != nil {
+		return engine.SwitchResult{}, err
+	}
+	res, err := r.Engine.Switch(key, to)
+	if err != nil {
+		return res, err
+	}
+	delete(r.waiting, key)
+	delete(r.temp, key)
+	if saved, err := engine.ParseRoute(r.cfg.Apps[key].Route); err != nil || !saved.Equal(to) {
+		r.temp[key] = &temporary{to: to}
+	}
+	r.shield()
+	return res, nil
+}
+
+// endTemporary returns apps that were closed to their saved routes.
+func (r *Runner) endTemporary() {
+	if len(r.temp) == 0 {
+		return
+	}
+	names := map[string]bool{}
+	for k := range r.temp {
+		names[strings.ToLower(filepath.Base(r.managed[k].match))] = true
+	}
+	procs, err := protect.Processes(func(name string) bool { return names[strings.ToLower(name)] })
+	if err != nil {
+		return
+	}
+	for _, k := range keys(r.temp) {
+		t, match := r.temp[k], r.managed[k].match
+		switch {
+		case slices.ContainsFunc(procs, func(p protect.Process) bool {
+			return p.Path == "" && strings.EqualFold(p.Name, filepath.Base(match)) || config.Matches(match, p.Path)
+		}):
+			t.seen, t.gone = true, time.Time{}
+		case !t.seen: // not started yet
+		case t.gone.IsZero():
+			t.gone = time.Now()
+		case time.Since(t.gone) >= r.closedFor:
+			delete(r.temp, k)
+			a := r.cfg.Apps[k]
+			to, err := engine.ParseRoute(a.Route)
+			if err == nil {
+				_, err = r.Engine.Revert(k, to)
+			}
+			if err != nil {
+				r.Logf("error: %s: %v", a.Name, err)
+			}
+			r.shield()
+			r.Logf("%s was closed, so its temporary route ended. Its rule is used again: %s", a.Name, RouteName(a.Route, r.cfg))
+		}
+	}
 }
 
 // SetOnDrop changes what happens when an app's network drops, now and in
@@ -843,6 +947,9 @@ func (r *Runner) Mistake() string { return r.seenAs.Load().mistake }
 // Waiting returns the apps whose saved network was not connected when they
 // were to be moved to it: they stay where they are until it is.
 func (r *Runner) Waiting() map[string]bool { return maps.Clone(r.seenAs.Load().waiting) }
+
+// Temporary returns the routes that are used until their app is closed.
+func (r *Runner) Temporary() map[string]string { return maps.Clone(r.seenAs.Load().temporary) }
 
 // Held reports whether managed apps are blocked now because the redirector
 // does not run.

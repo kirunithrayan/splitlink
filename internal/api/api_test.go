@@ -1,6 +1,7 @@
 package api
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -12,6 +13,8 @@ func TestRequests(t *testing.T) {
 		`{"cmd":"addApp","app":"X","program":"C:\\Users\\*\\X\\x.exe","onDrop":"fallback"}`: "",
 		`{"cmd":"import","rules":"{\n}","networks":{"WiFi":"Wi-Fi 2"},"replace":true}`:      "",
 		`{"cmd":"nameNetwork","network":"Ethernet"}`:                                        "",
+		`{"cmd":"switch","apps":["a"],"route":"block","temporary":true}`:                    "",
+		`{"cmd":"onDrop","app":"a","onDrop":"block","temporary":true}`:                      "onDrop does not take temporary",
 		`{"cmd":"events","after":12,"waitMs":30000}`:                                        "",
 		``:                                                    "not a valid request",
 		`status`:                                              "not a valid request",
@@ -45,10 +48,10 @@ func TestRequests(t *testing.T) {
 
 // Every field of the table must exist, or a command could not be used.
 func TestCommandTable(t *testing.T) {
-	known := " App Apps Program Network Route OnDrop Nickname Rules Networks Replace After WaitMs "
+	fields := reflect.TypeFor[Request]()
 	for cmd, spec := range commands {
 		for _, f := range strings.Fields(spec) {
-			if !strings.Contains(known, " "+strings.TrimSuffix(f, "*")+" ") {
+			if _, ok := fields.FieldByName(strings.TrimSuffix(f, "*")); !ok {
 				t.Errorf("%s: no field %s", cmd, f)
 			}
 		}

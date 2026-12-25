@@ -83,6 +83,17 @@ func (p *icmpPinger) Echo(src, dst netip.Addr, timeout time.Duration) (time.Dura
 	return rtt, nil
 }
 
+// Ping sends one ICMP echo to dst from src, which decides the network, and
+// waits for the reply.
+func Ping(src, dst netip.Addr, timeout time.Duration) (time.Duration, error) {
+	p, err := newICMPPinger()
+	if err != nil {
+		return 0, err
+	}
+	defer p.Close()
+	return p.Echo(src, dst, timeout)
+}
+
 func icmpError(err error) error {
 	var errno windows.Errno
 	if errors.As(err, &errno) {

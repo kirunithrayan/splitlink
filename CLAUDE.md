@@ -57,7 +57,12 @@ through any connected network, and switches it live at any time. Go (module
 5. Windows service and named pipe, tested without the UI. DONE (2026-12-23):
    `splitlink service install|uninstall|start|stop|status`, `switch`, `start`,
    `stop`, `default set|clear`, `log`. Not tested: a reboot (Phase 7).
-6. Desktop app and tray.
+6. Desktop app and tray. BUILT (2026-12-25), checked with WiFi only: every
+   screen, the tray menu, notifications, closing to the tray, Quit. Still to do
+   with the phone connected: moving an app between two networks in the window,
+   changing the default there, a network dropping while apps use it, and the
+   elevated TestAdmin* tests (engine, rules and service changed since they last
+   ran).
 7. Installer. Test install, reboot, crash recovery and uninstall.
 
 Do not start the UI until Phase 3 is proven to work.
@@ -66,8 +71,11 @@ Do not start the UI until Phase 3 is proven to work.
 
 - Library packages hold no UI or command-line code, so the service can import
   them.
-- Build: `go build -o bin/splitlink.exe ./cmd/splitlink`. Data lives in
-  `bin\data` (or `SPLITLINK_HOME`).
+- Build: `npm ci --ignore-scripts` once in `ui`, then `go run ./tools/build`
+  (both programs, with icon and version from `internal/brand`). It downloads no
+  build program: esbuild and winres are Go libraries. `-preview 8931` serves the
+  window with made-up data (`?scene=empty|off|drop|problem|missing|stopped|silent`,
+  `&theme=dark`). Data lives in `bin\data` (or `SPLITLINK_HOME`).
 - Unit tests: `go test -short ./...`. Live tests (internet, every connected
   network, a few MB of downloads): `go test ./...`.
 - Elevated tests change real network settings:
@@ -144,3 +152,27 @@ Do not start the UI until Phase 3 is proven to work.
   running). `TestAdminService` runs the commands as a normal user and must see
   no answer over the wrong network.
 - Live tests share adapter counters: never run two of them at the same time.
+- The app (`cmd/splitlink-app`, Wails 3.2.0) runs as a normal user and only
+  sends `api.Request`s. `internal/desktop` holds what it decides (tray lines,
+  notices, state) without Wails, so it is tested without a window. `ui/src/api.ts`
+  must match the Go types: `ui` has a test for it.
+- Make the tray icon only after `ApplicationStarted`: Wails accepts a menu before
+  the icon has its window, and then the menu never opens.
+- Windows' UAC prompt drops the environment, so commands for a test installation
+  need `splitlink --instance SplitLinkTest ...`.
+- Driving the real window: build with `-tags production,uitest`, set
+  `SPLITLINK_UITEST_PORT` (DevTools) and `SPLITLINK_UITEST_LOG`. The normal build
+  opens no port; keep it that way.
+- Start the app through `explorer.exe` when testing autostart or notifications:
+  processes started by the Claude app write to a private copy of HKCU and AppData.
+- `internal/conns` closes the IPv4 connections an app had before its rule (once
+  ProxiFyre is ready, before the firewall opens). Windows has no such call for
+  IPv6 or UDP. Without admin rights it answers 317, the same as "already gone",
+  so the list is read again afterwards.
+- Networks are pinged (1.1.1.1) only while the window is looked at.
+- A temporary route is never saved: it ends 5 s after the app closes, or when
+  routing stops.
+- Phase 7's uninstaller must also remove, per user: the Run entry `SplitLink`;
+  `HKCU\Software\Classes\AppUserModelId\SplitLink` and the `CLSID` keys whose
+  `LocalServer32` is splitlink-app.exe; `HKCU\Software\SplitLink`; the
+  Notifications\Settings entry; `%APPDATA%\SplitLink`, `%LOCALAPPDATA%\SplitLink`.

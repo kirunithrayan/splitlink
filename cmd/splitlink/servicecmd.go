@@ -12,14 +12,13 @@ import (
 	"text/tabwriter"
 
 	"splitlink/internal/api"
+	"splitlink/internal/brand"
 	"splitlink/internal/netmgr"
 	"splitlink/internal/pipe"
 	"splitlink/internal/redirect"
 	"splitlink/internal/service"
 	"splitlink/internal/winpolicy"
 )
-
-const version = "0.5"
 
 // ---- splitlink service ----
 
@@ -48,7 +47,7 @@ func cmdService(args []string) int {
 				return failed(err)
 			}
 		}
-		if err := i.RunService(*user, version); err != nil {
+		if err := i.RunService(*user, brand.Version); err != nil {
 			return failed(err)
 		}
 	case "install":

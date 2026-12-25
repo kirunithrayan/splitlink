@@ -17,6 +17,7 @@ import (
 
 	"splitlink/internal/api"
 	"splitlink/internal/config"
+	"splitlink/internal/conns"
 	"splitlink/internal/engine"
 	"splitlink/internal/firewall"
 	"splitlink/internal/netinfo"
@@ -54,8 +55,9 @@ type Core struct {
 	OpenRedirector func(logf func(string, ...any)) (rules.Redirector, error)
 	Adapters       func() []netinfo.Adapter
 	Free           func(port uint16) bool
-	Every          time.Duration // how often the networks are looked at
-	Retry          time.Duration // when to try again after routing could not start
+	CloseOld       func(programs []string) (int, error) // see rules.Runner
+	Every          time.Duration                        // how often the networks are looked at
+	Retry          time.Duration                        // when to try again after routing could not start
 
 	log     *journal
 	shipped *protect.List
@@ -72,6 +74,7 @@ type Core struct {
 	retryAt time.Time
 	tried   string            // the rules file's state at the last start that failed
 	said    map[string]string // the last problem reported, by topic
+	links   map[string]bool   // the networks connected at the last look
 
 	mu      sync.Mutex
 	run     *rules.Runner // nil while nothing is routed
@@ -112,6 +115,7 @@ func NewCore(rulesFile, stateDir, logFile, version string) *Core {
 		},
 		Adapters: func() []netinfo.Adapter { a, _ := netinfo.List(); return a },
 		Free:     engine.PortFree,
+		CloseOld: conns.Close,
 		Every:    2 * time.Second,
 		Retry:    10 * time.Second,
 		log:      newJournal(logFile),
@@ -203,6 +207,7 @@ func (c *Core) rules() *config.Config {
 // caller holds op.
 func (c *Core) look() {
 	cfg := c.rules()
+	c.noteNetworks(cfg)
 	if cfg != nil && cfg.Paused != c.isPaused() {
 		c.mu.Lock()
 		c.paused = cfg.Paused
@@ -219,6 +224,41 @@ func (c *Core) look() {
 		cfg = c.rules()
 	}
 	c.holdDefault(cfg)
+}
+
+// noteNetworks reports networks that dropped or returned, also those no
+// app is on.
+func (c *Core) noteNetworks(cfg *config.Config) {
+	if cfg == nil {
+		cfg = &config.Config{}
+	}
+	adapters, now := c.Adapters(), map[string]bool{}
+	if len(adapters) == 0 {
+		return // Windows did not answer
+	}
+	for _, a := range adapters {
+		if a.Type != "loopback" && a.Up && a.HasInternetGateway() {
+			now[strings.ToUpper(a.GUID)] = true
+		}
+	}
+	was := c.links
+	c.links = now
+	if was == nil {
+		return
+	}
+	note := func(kind, guid, what string) {
+		c.log.add(api.Event{Time: time.Now(), Kind: kind, Network: guid, Text: c.name(guid, cfg) + what})
+	}
+	for g := range was {
+		if !now[g] {
+			note(api.EventNetworkLost, g, " is not connected any more")
+		}
+	}
+	for g := range now {
+		if !was[g] {
+			note(api.EventNetworkReturned, g, " is connected")
+		}
+	}
 }
 
 func (c *Core) runner() *rules.Runner {
@@ -251,6 +291,7 @@ func (c *Core) startRouting() {
 	run.Logf, run.Adapters = c.log.logf, c.Adapters
 	run.LastGood = filepath.Join(c.StateDir, "last-good-rules.json")
 	run.OpenRedirector = func() (rules.Redirector, error) { return c.OpenRedirector(c.log.logf) }
+	run.CloseOld = c.CloseOld
 	if c.guard != nil {
 		run.Guard = c.guard
 	}
@@ -476,7 +517,11 @@ func (c *Core) switchApps(run *rules.Runner, q api.Request) (*api.Response, erro
 		if a, ok := run.Config().App(name); ok {
 			m.App = a.Name
 		}
-		res, err := run.Switch(name, to)
+		move := run.Switch
+		if q.Temporary {
+			move = run.SwitchTemporarily
+		}
+		res, err := move(name, to)
 		m.Now, m.Unchanged, m.TCP, m.UDP = res.Effective, res.Unchanged, res.TCP, res.UDP
 		if err != nil {
 			m.Error = rules.AsError(err)
@@ -602,11 +647,12 @@ func (c *Core) status() *api.Status {
 			s.Networks = append(s.Networks, api.Network{GUID: guid, Name: name(guid), Nickname: n.Nickname, Adapter: n.LastAlias})
 		}
 	}
-	var protected map[string]string
+	var protected, temporary map[string]string
 	var missing, waiting map[string]bool
 	live := map[string]engine.Status{}
 	if run != nil {
 		protected, missing, waiting = run.Protected(), run.Missing(), run.Waiting()
+		temporary = run.Temporary()
 		for _, st := range run.Engine.Apps() {
 			live[st.ID] = st
 		}
@@ -615,6 +661,9 @@ func (c *Core) status() *api.Status {
 	for _, k := range cfg.AppKeys() {
 		a := rules.AppInfo(cfg.Apps[k], cfg)
 		a.Protected, a.NotFound, a.Waiting = protected[k], missing[k], waiting[k]
+		if a.Temporary = temporary[k]; a.Temporary != "" {
+			a.TemporaryName = rules.RouteName(a.Temporary, cfg)
+		}
 		if run == nil {
 			a.Protected = list.Check(cfg.Apps[k].Match, cfg.Apps[k].FoundAt).Reason
 		}

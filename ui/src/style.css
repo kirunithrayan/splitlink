@@ -1,0 +1,256 @@
+/* A transit map: every network is a coloured line, every app a stop on it.
+   Bahnschrift, the lettering of German rail and road signs, comes with
+   Windows, so no font is downloaded. */
+:root {
+  --ground: #e6ecf1;
+  --sheet: #f8fafc;
+  --raised: #ffffff;
+  --ink: #15202b;
+  --soft: #51616f;
+  --rule: #c3ced8;
+  --hover: #dbe4eb;
+  --accent: #0a5fc4;
+  --on-accent: #ffffff;
+  --good: #14734a;
+  --warn: #8a5200;
+  --bad: #b3261e;
+  --stop: #ffffff;
+  --line-0: #1f6fde;
+  --line-1: #e39012;
+  --line-2: #17915d;
+  --line-3: #b63f92;
+  --line-4: #1593a8;
+  --line-5: #7a5cc9;
+  --closed: #8996a3;
+  --sign: Bahnschrift, "DIN Alternate", "Segoe UI", sans-serif;
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --ground: #17212b;
+  --sheet: #1f2b37;
+  --raised: #283645;
+  --ink: #eaf0f5;
+  --soft: #a5b5c3;
+  --rule: #3b4c5c;
+  --hover: #314253;
+  --accent: #7cb4ff;
+  --on-accent: #0d1b2a;
+  --good: #6fd3a3;
+  --warn: #ffc46b;
+  --bad: #ff9a8f;
+  --stop: #f4f7fa;
+  --line-0: #4b95ff;
+  --line-1: #ffb02e;
+  --line-2: #3cc285;
+  --line-3: #e573c2;
+  --line-4: #3dc4da;
+  --line-5: #a68cf0;
+  --closed: #6f7f8f;
+  color-scheme: dark;
+}
+.line-0 { --line: var(--line-0) } .line-1 { --line: var(--line-1) } .line-2 { --line: var(--line-2) }
+.line-3 { --line: var(--line-3) } .line-4 { --line: var(--line-4) } .line-5 { --line: var(--line-5) }
+.line-block, .line-none { --line: var(--closed) }
+
+* { box-sizing: border-box }
+html, body, #root { height: 100% }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 14px/1.45 "Segoe UI Variable Text", "Segoe UI", sans-serif; user-select: none; overflow: hidden }
+h1, h2, p, ul, ol, dl, dd, fieldset { margin: 0; padding: 0 }
+ul, ol { list-style: none }
+fieldset { border: 0 }
+h1, h2, nav, .figures dd, .stop b, .switch { font-family: var(--sign) }
+h1 { font-size: 30px; font-weight: 600; line-height: 1.15 }
+h2 { font-size: 19px; font-weight: 600; line-height: 1.25 }
+small { font-size: 12px; color: var(--soft) }
+.hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+
+/* Controls */
+button, input, select { font: inherit; color: inherit }
+button { border: 1px solid var(--rule); background: var(--raised); border-radius: 6px; padding: 6px 14px; min-height: 34px; white-space: nowrap }
+button:hover:not(:disabled) { background: var(--hover) }
+button:disabled { opacity: .55 }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600 }
+button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 86%, var(--ink)) }
+button.quiet { border-color: transparent; background: none; color: var(--accent); padding: 4px 8px; min-height: 28px }
+input:not([type]), input[type="search"], select { border: 1px solid var(--rule); background: var(--raised); border-radius: 6px; padding: 6px 10px; min-height: 34px }
+input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); width: 16px; height: 16px; margin: 0 }
+.switch { width: 44px; height: 24px; min-height: 0; padding: 0; border-radius: 12px; border: 2px solid var(--soft); background: none; position: relative; flex: none }
+.switch span { position: absolute; top: 4px; left: 4px; width: 12px; height: 12px; border-radius: 50%; background: var(--soft); transition: transform .15s }
+.switch[aria-checked="true"], .switch[aria-checked="true"]:hover:not(:disabled) { background: var(--accent); border-color: var(--accent) }
+.switch[aria-checked="true"] span { background: var(--on-accent); transform: translateX(20px) }
+.switch.big { width: 76px; height: 40px; border-radius: 20px }
+.switch.big span { top: 6px; left: 6px; width: 24px; height: 24px }
+.switch.big[aria-checked="true"] span { transform: translateX(36px) }
+.check { display: flex; align-items: center; gap: 8px }
+
+/* Frame */
+.window { display: grid; grid-template-columns: 176px 1fr; height: 100% }
+nav { padding: 20px 12px; display: flex; flex-direction: column; gap: 2px }
+nav button { display: flex; align-items: center; gap: 12px; border: 0; background: none; text-align: left; font-size: 16px; padding: 8px 12px; min-height: 40px }
+nav button[aria-current] { background: var(--ink); color: var(--sheet) }
+nav button[aria-current]:hover { background: var(--ink) }
+.nav-icon { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+main { background: var(--sheet); overflow: auto; padding: 24px 32px 32px; scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: var(--rule) transparent }
+main > div { max-width: 1080px }
+.page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; margin-bottom: 24px }
+.page-head p { color: var(--soft); margin-top: 4px; max-width: 64ch }
+.banner { background: var(--ground); border-radius: 6px; padding: 10px 14px; margin-bottom: 20px; display: flex; align-items: center; gap: 12px }
+.banner button { margin-left: auto }
+.banner.alarm { background: var(--bad); color: var(--sheet) }
+.empty { color: var(--soft); padding: 28px 0; display: flex; align-items: center; gap: 16px; flex-wrap: wrap }
+.caution { color: var(--warn) }
+
+/* The map */
+.map { display: grid; gap: 14px }
+.line { padding: 10px 14px 12px; margin: 0 -14px; border-radius: 10px; border: 2px dashed transparent }
+.line-head { display: flex; align-items: baseline; gap: 12px; min-height: 42px }
+.line-head h2 { font-size: 22px }
+.line-note { color: var(--soft) }
+.figures { margin-left: auto; display: flex; gap: 20px }
+.figures div { min-width: 62px }
+.figures dt { font-size: 12px; color: var(--soft) }
+.figures dd { font-size: 16px; font-variant-numeric: tabular-nums; white-space: nowrap }
+.figures .bad dd { color: var(--bad) }
+.track { position: relative; min-height: 84px; padding-left: 26px }
+.track::before { content: ""; position: absolute; left: 0; right: 0; top: 21px; height: 10px; border-radius: 5px; background: var(--line) }
+.line.down .track::before { background: repeating-linear-gradient(90deg, var(--closed) 0 14px, transparent 14px 22px) }
+.line.down h2 { color: var(--soft) }
+.line-block .track::after { content: ""; position: absolute; right: 0; top: 12px; width: 6px; height: 28px; border-radius: 2px; background: var(--closed) }
+.line.target { border-color: var(--line); background: color-mix(in srgb, var(--line) 12%, transparent) }
+.line.target .line-note { color: var(--ink); font-weight: 600 }
+.line-hint { position: absolute; left: 26px; top: 44px; color: var(--soft) }
+.stops { position: relative; display: flex; flex-wrap: wrap; gap: 8px 14px }
+.stop { width: 112px; border: 0; background: none; padding: 0; min-height: 0; display: flex; flex-direction: column; align-items: center; text-align: center; white-space: normal; touch-action: none }
+.stop:hover:not(:disabled) { background: none }
+.stop .mark { position: relative; width: 52px; height: 52px; border-radius: 50%; background: var(--stop); border: 4px solid var(--ink); display: grid; place-items: center; margin-bottom: 4px; transition: transform .12s }
+:root[data-theme="dark"] .stop .mark { border-color: #0c141c }
+button.stop:hover .mark { transform: scale(1.08) }
+.stop .app-icon { width: 28px; height: 28px }
+.stop.temporary .mark { border-style: dashed; background-clip: padding-box }
+.stop b { font-size: 15px; font-weight: 600; line-height: 1.2; max-width: 100%; overflow: hidden; text-overflow: ellipsis }
+.stop.lifted { opacity: .35 }
+.stop .lock { position: absolute; right: -8px; bottom: -4px; width: 20px; height: 20px; padding: 3px; border-radius: 50%; background: var(--ink); fill: var(--sheet) }
+.terminus { margin-left: auto; width: 120px }
+.terminus .mark { width: 30px; height: 52px; border-radius: 15px }
+small.busy, td.busy { color: var(--good) }
+small.warn, td.warn { color: var(--warn) }
+small.halt, td.halt { color: var(--bad) }
+.dragging, .dragging * { cursor: grabbing !important }
+.ghost { position: fixed; left: -26px; top: -26px; width: 52px; height: 52px; border-radius: 50%; background: var(--stop); border: 4px solid var(--ink); display: grid; place-items: center; pointer-events: none; z-index: 10 }
+.ghost .app-icon { width: 28px; height: 28px }
+.paused .track::before { background: var(--rule) }
+.paused .stop .mark { border-color: var(--closed) }
+.paused .stop .app-icon { filter: grayscale(1); opacity: .6 }
+
+.app-icon { width: 32px; height: 32px; flex: none; object-fit: contain }
+.app-icon.letter { display: grid; place-items: center; border-radius: 6px; background: #d5dde4; color: #15202b; font: 600 16px var(--sign) }
+.dot { width: 14px; height: 14px; border-radius: 50%; background: var(--line); flex: none; display: inline-block }
+.dot.line-block { background: none; border: 3px solid var(--closed) }
+
+/* Menus and dialogs */
+.menu { position: fixed; inset: auto; margin: 6px 0; position-area: bottom span-right; position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline; width: 288px; padding: 8px; border: 1px solid var(--rule); border-radius: 8px; background: var(--raised); color: var(--ink); box-shadow: 0 10px 30px rgb(10 20 30 / .28) }
+.menu.end { position-area: bottom span-left; width: 200px }
+.menu-title { font-weight: 600; padding: 4px 8px 6px; overflow: hidden; text-overflow: ellipsis }
+.menu button { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; background: none; text-align: left; padding: 7px 8px }
+.menu button small { margin-left: auto }
+.menu button[aria-checked="true"] { background: var(--ground); font-weight: 600 }
+.menu button.off > span:not(.dot) { color: var(--soft) }
+.menu .check { padding: 10px 8px; margin-top: 6px; border-top: 1px solid var(--rule) }
+.menu .quiet { color: var(--accent) }
+dialog { border: 0; border-radius: 12px; padding: 0; width: min(480px, 92vw); background: var(--sheet); color: var(--ink); box-shadow: 0 20px 60px rgb(10 20 30 / .4) }
+dialog.wide { width: min(620px, 92vw) }
+dialog::backdrop { background: rgb(10 18 26 / .5) }
+.dialog-body { padding: 24px; display: grid; gap: 14px }
+.dialog-body form { display: grid; gap: 14px }
+.dialog-body h2 { font-size: 23px }
+.buttons { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 6px }
+.choices { display: grid; gap: 2px }
+.choices label { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 6px }
+.choices label:has(:checked) { background: var(--ground); font-weight: 600 }
+.field { display: grid; gap: 4px; font-weight: 600 }
+.field input, .field select { font-weight: 400 }
+.path, .hint { color: var(--soft); overflow-wrap: anywhere }
+.program-list { height: min(380px, 50vh); overflow: auto; display: grid; align-content: start; gap: 2px; margin: 0 -8px }
+.program-list button { display: flex; align-items: center; gap: 12px; border: 0; background: none; text-align: left; padding: 6px 8px }
+.program-list span:not(.badge, .app-icon) { min-width: 0; flex: 1; display: grid }
+.program-list small { overflow: hidden; text-overflow: ellipsis }
+.badge { display: inline-flex; align-items: center; gap: 6px; font-weight: 600 }
+.lock { width: 15px; height: 15px; fill: currentColor; flex: none; vertical-align: -2px }
+
+/* Apps */
+.bar { display: flex; align-items: center; gap: 8px; margin-bottom: 14px }
+.bar input { width: 260px }
+.dialog-body .bar { margin: 0 }
+.dialog-body .bar input { flex: 1 }
+.picked:not(tr) { margin-left: auto; font-weight: 600 }
+table { width: 100%; border-collapse: collapse }
+th { text-align: left; font-weight: 600; color: var(--soft); padding: 6px 12px 6px 0; border-bottom: 2px solid var(--ink) }
+td { padding: 11px 12px 11px 0; border-bottom: 1px solid var(--rule) }
+tr.picked td { background: color-mix(in srgb, var(--accent) 9%, transparent) }
+.tick { width: 36px; padding-left: 8px }
+.who { display: flex; align-items: center; gap: 12px }
+.who div { display: grid; min-width: 0 }
+.route { display: inline-flex; align-items: center; gap: 10px; min-width: 168px; text-align: left }
+.note { display: block; margin-top: 3px }
+.now { font-variant-numeric: tabular-nums; min-width: 120px }
+.na { color: var(--soft) }
+.more { width: 44px; text-align: right; padding-right: 0 }
+.dots { border: 0; background: none; padding: 6px 8px }
+.dots svg { width: 16px; height: 16px; fill: currentColor; display: block }
+.apps .banner { margin-top: 24px }
+
+/* Networks */
+.net-list li { display: grid; grid-template-columns: 1fr 1.300fr 140px; align-items: center; gap: 24px; min-height: 76px; padding: 12px 0 12px 24px; position: relative; border-bottom: 1px solid var(--rule) }
+.net-list li::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 10px; background: var(--line) }
+.net-list li:first-child::before { border-radius: 5px 5px 0 0 }
+.net-list li:last-child::before { border-radius: 0 0 5px 5px }
+.net-list li:only-child::before { border-radius: 5px }
+.net-list li.down::before { background: repeating-linear-gradient(var(--closed) 0 10px, transparent 10px 16px) }
+.net-name { display: flex; align-items: center; gap: 4px }
+.net-name h2 { font-size: 21px }
+.net-name form { display: grid; gap: 2px }
+.net-facts { display: flex; gap: 20px; color: var(--soft); flex-wrap: wrap; user-select: text }
+.net-list li > :last-child:not(.net-facts) { justify-self: end }
+.is-default { font-weight: 600 }
+
+/* Settings */
+.settings section { margin-bottom: 32px }
+.settings section > h2 { padding-bottom: 6px; border-bottom: 2px solid var(--ink) }
+.setting { display: flex; align-items: center; justify-content: space-between; gap: 32px; padding: 12px 0; border-bottom: 1px solid var(--rule) }
+.setting p { color: var(--soft); max-width: 66ch }
+.controls { display: flex; gap: 8px; flex: none }
+.protected-list li { display: flex; align-items: center; justify-content: space-between; padding: 4px 0; overflow-wrap: anywhere; user-select: text }
+.protected-list .off > span { text-decoration: line-through; color: var(--soft) }
+details { padding: 10px 0 }
+summary { font-weight: 600 }
+.settings .hint { padding-top: 8px }
+.about { color: var(--soft) }
+.log { padding-top: 12px }
+.log ol { margin-top: 10px; max-height: 340px; overflow: auto; background: var(--ground); border-radius: 6px; padding: 8px 14px; user-select: text }
+.log li { display: grid; grid-template-columns: 92px 1fr; padding: 3px 0 }
+.log time { color: var(--soft); font-variant-numeric: tabular-nums }
+.log .warning span, .log .protected span, .log .network-down span, .log .network-lost span, .log .not-reconnected span { color: var(--warn) }
+.log .error span { color: var(--bad) }
+.no-service { max-width: 60ch !important; padding-top: 48px; display: grid; gap: 14px }
+.no-service .buttons { justify-content: flex-start }
+
+/* What just happened */
+.messages { inset: auto 24px 20px auto; width: min(460px, 70vw); margin: 0; border: 0; padding: 0; background: none; overflow: visible; pointer-events: none }
+.messages:popover-open { display: grid; gap: 8px }
+.messages p { display: flex; align-items: flex-start; gap: 12px; padding: 11px 8px 11px 16px; border-radius: 8px; background: var(--ink); color: var(--sheet); pointer-events: auto; box-shadow: 0 6px 20px rgb(10 20 30 / .3); border-left: 6px solid var(--line-2) }
+.messages p.warn { border-color: var(--line-1) }
+.messages p.fail { border-color: #e5493d }
+.messages span { flex: 1; overflow-wrap: anywhere }
+.messages button { border: 0; background: none; min-height: 0; padding: 5px; color: inherit }
+.messages button:hover { background: rgb(128 128 128 / .3) !important }
+.messages svg { width: 12px; height: 12px; display: block; stroke: currentColor; stroke-width: 1.8; fill: none }
+
+@media (max-width: 860px) {
+  .window { grid-template-columns: 60px 1fr }
+  nav { padding: 20px 8px }
+  nav button { font-size: 0; gap: 0; justify-content: center; padding: 8px }
+  main { padding-inline: 22px }
+  .figures { gap: 10px }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important } }

@@ -32,6 +32,7 @@ const (
 	CmdOnDrop       = "onDrop"       // what happens when an app's network drops
 	CmdAddApp       = "addApp"       // manage an app
 	CmdRemoveApp    = "removeApp"    // stop managing it
+	CmdProtected    = "protected"    // which programs are protected
 	CmdProtect      = "protect"      // put a program on the protected list
 	CmdUnprotect    = "unprotect"    // take it off
 	CmdSetDefault   = "setDefault"   // choose the default network
@@ -44,14 +45,17 @@ const (
 
 // Request is one command. Each command allows only its own fields.
 type Request struct {
-	Cmd      string   `json:"cmd"`
-	App      string   `json:"app,omitempty"`
-	Apps     []string `json:"apps,omitempty"`
-	Program  string   `json:"program,omitempty"`  // file name or full path
-	Network  string   `json:"network,omitempty"`  // nickname, adapter name, index or GUID
-	Route    string   `json:"route,omitempty"`    // default, block or a network
-	OnDrop   string   `json:"onDrop,omitempty"`   // block or fallback
-	Nickname string   `json:"nickname,omitempty"` // "" removes it
+	Cmd     string   `json:"cmd"`
+	App     string   `json:"app,omitempty"`
+	Apps    []string `json:"apps,omitempty"`
+	Program string   `json:"program,omitempty"` // file name or full path
+	Network string   `json:"network,omitempty"` // nickname, adapter name, index or GUID
+	Route   string   `json:"route,omitempty"`   // default, block or a network
+	OnDrop  string   `json:"onDrop,omitempty"`  // block or fallback
+	// Temporary: the saved rule stays, and is used again once the app has
+	// been closed.
+	Temporary bool   `json:"temporary,omitempty"`
+	Nickname  string `json:"nickname,omitempty"` // "" removes it
 	// Rules is the content of an exported file, never a path.
 	Rules string `json:"rules,omitempty"`
 	// Networks renames networks in Rules: the name there -> the name here.
@@ -64,8 +68,9 @@ type Request struct {
 // commands lists each command's fields; a field with * must be given.
 var commands = map[string]string{
 	CmdStatus: "", CmdStart: "", CmdStop: "", CmdClearDefault: "", CmdExport: "", CmdCheckRules: "",
+	CmdProtected:   "",
 	CmdEvents:      "After WaitMs",
-	CmdSwitch:      "Apps* Route*",
+	CmdSwitch:      "Apps* Route* Temporary",
 	CmdOnDrop:      "App* OnDrop*",
 	CmdAddApp:      "App* Program* Route OnDrop",
 	CmdRemoveApp:   "App*",
@@ -192,13 +197,25 @@ type Response struct {
 	// Affected are apps whose rules are not used any more (protect).
 	Affected []string `json:"affected,omitempty"`
 	// Unchanged means that it was like that already.
-	Unchanged bool      `json:"unchanged,omitempty"`
-	Shipped   bool      `json:"shipped,omitempty"` // unprotect: it is on SplitLink's own list
-	Network   *Network  `json:"network,omitempty"`
-	Rules     string    `json:"rules,omitempty"`     // export
-	RulesFile string    `json:"rulesFile,omitempty"` // checkRules
-	Count     int       `json:"count,omitempty"`     // export, checkRules: how many rules
-	Imported  *Imported `json:"imported,omitempty"`
+	Unchanged  bool        `json:"unchanged,omitempty"`
+	Shipped    bool        `json:"shipped,omitempty"`    // unprotect: it is on SplitLink's own list
+	Protection *Protection `json:"protection,omitempty"` // protected
+	Network    *Network    `json:"network,omitempty"`
+	Rules      string      `json:"rules,omitempty"`     // export
+	RulesFile  string      `json:"rulesFile,omitempty"` // checkRules
+	Count      int         `json:"count,omitempty"`     // export, checkRules: how many rules
+	Imported   *Imported   `json:"imported,omitempty"`
+}
+
+// Protection is the protected list and what the user changed about it.
+type Protection struct {
+	Shipped []string `json:"shipped"` // SplitLink's own list
+	Added   []string `json:"added"`   // by the user
+	Removed []string `json:"removed"` // of SplitLink's own, by the user
+	// AntiCheats are those looked for in a program's folder.
+	AntiCheats []string `json:"antiCheats"`
+	// Running are the protected programs and anti-cheats running now.
+	Running []string `json:"running"`
 }
 
 // Move is what a switch did to one app.
@@ -223,15 +240,27 @@ type Imported struct {
 	Refused map[string]string `json:"refused,omitempty"`
 }
 
+// Kinds of events about a network, whether or not an app is on it.
+const (
+	EventNetworkLost     = "network-lost"
+	EventNetworkReturned = "network-returned"
+)
+
+// EventRestart is the redirector's restart after an app was added or
+// removed, which interrupts the other managed apps.
+const EventRestart = "restart"
+
 // Event is something the user should hear about.
 type Event struct {
 	Seq  uint64    `json:"seq"`
 	Time time.Time `json:"time"`
 	// Kind is the engine's kind of event, or "info", "warning", "error",
-	// "protected" or "connection" (one refused or failed connection).
-	Kind string `json:"kind"`
-	App  string `json:"app,omitempty"`
-	Text string `json:"text"`
+	// "protected", EventNetworkLost, EventNetworkReturned or "connection"
+	// (one refused or failed connection).
+	Kind    string `json:"kind"`
+	App     string `json:"app,omitempty"`
+	Network string `json:"network,omitempty"` // GUID
+	Text    string `json:"text"`
 }
 
 // Status is everything the app shows.
@@ -281,13 +310,19 @@ type Network struct {
 type App struct {
 	Name    string `json:"name"`
 	Program string `json:"program"`
-	Port    uint16 `json:"port"`
+	// FoundAt are the copies a program given by its file name alone covers.
+	FoundAt []string `json:"foundAt,omitempty"`
+	Port    uint16   `json:"port"`
 	// Route is what is saved: "default", "block" or a GUID; RouteName words
 	// it. Now is where the traffic really goes, "" if routing does not run.
 	Route     string `json:"route"`
 	RouteName string `json:"routeName"`
 	OnDrop    string `json:"onDrop"`
 	Now       string `json:"now,omitempty"`
+	// Temporary is the route used until the app is closed, "" if it is the
+	// saved one. TemporaryName words it.
+	Temporary     string `json:"temporary,omitempty"`
+	TemporaryName string `json:"temporaryName,omitempty"`
 	// Protected says why the rule is not used. NotFound: the program was
 	// not seen yet, so it is not redirected. Waiting: its saved network was
 	// not connected when it was to be moved there.

@@ -90,7 +90,7 @@ func (f *fakeRedirector) Watch(ctx context.Context, _ time.Duration, _ func(), _
 }
 func (f *fakeRedirector) Close() error { return nil }
 
-var beds atomic.Int32
+var beds, pipes atomic.Int32
 
 type bed struct {
 	*Core
@@ -150,7 +150,7 @@ func newBed(t *testing.T, rulesText string) *bed {
 // start runs the core with the real pipe.
 func (b *bed) start() {
 	b.t.Helper()
-	b.pipe = fmt.Sprintf("SplitLinkTest-%d-%d", os.Getpid(), time.Now().UnixNano())
+	b.pipe = fmt.Sprintf("SplitLinkTest-%d-%d", os.Getpid(), pipes.Add(1)) // the clock is too coarse for a name
 	ctx, cancel := context.WithCancel(context.Background())
 	up, done := make(chan struct{}), make(chan error, 1)
 	var serving sync.WaitGroup
@@ -439,4 +439,43 @@ func TestNames(t *testing.T) {
 	if _, err := (Instance{"SplitLinkNotInstalled"}).Call(context.Background(), api.Request{Cmd: api.CmdStatus}); !errors.Is(err, pipe.ErrNotRunning) {
 		t.Error(err)
 	}
+}
+
+func TestTemporaryAndProtectedAndNetworkEvents(t *testing.T) {
+	t.Parallel()
+	b := newBed(t, oneApp)
+	b.start()
+	r := b.must(api.Request{Cmd: api.CmdSwitch, Apps: []string{"chat"}, Route: "B", Temporary: true})
+	if r.Moves[0].Now != "B" {
+		t.Errorf("moved: %+v", r.Moves)
+	}
+	if a := b.status().Apps[0]; a.Now != "B" || a.RouteName != "A" || a.TemporaryName != "B" || a.Temporary != guidB {
+		t.Errorf("temporary: %+v", a)
+	}
+	b.refused(api.CodeBadRequest, api.Request{Cmd: api.CmdOnDrop, App: "chat", OnDrop: "block", Temporary: true})
+
+	b.must(api.Request{Cmd: api.CmdProtect, Program: "sltest-game.exe"})
+	b.must(api.Request{Cmd: api.CmdUnprotect, Program: "RocketLeague.exe"})
+	p := b.must(api.Request{Cmd: api.CmdProtected}).Protection
+	if len(p.Added) != 1 || p.Added[0] != "sltest-game.exe" || len(p.Removed) != 1 || len(p.Shipped) == 0 || len(p.AntiCheats) == 0 {
+		t.Errorf("protected: %+v", p)
+	}
+
+	b.set(func() { b.up[guidB] = false })
+	seen := func(kind string) func() bool {
+		return func() bool {
+			for _, ev := range b.must(api.Request{Cmd: api.CmdEvents}).Events {
+				if ev.Kind == kind && ev.Network == guidB {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	b.eventually("B dropped", seen(api.EventNetworkLost))
+	b.set(func() { b.up[guidB] = true })
+	b.eventually("B returned", seen(api.EventNetworkReturned))
+
+	b.must(api.Request{Cmd: api.CmdStop})
+	b.refused(api.CodeFailed, api.Request{Cmd: api.CmdSwitch, Apps: []string{"chat"}, Route: "B", Temporary: true})
 }

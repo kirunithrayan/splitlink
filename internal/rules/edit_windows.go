@@ -43,13 +43,15 @@ func AsError(err error) *api.Error {
 }
 
 // Reads reports whether a command only reads the rules.
-func Reads(cmd string) bool { return cmd == api.CmdExport || cmd == api.CmdCheckRules }
+func Reads(cmd string) bool {
+	return cmd == api.CmdExport || cmd == api.CmdCheckRules || cmd == api.CmdProtected
+}
 
 // Edits reports whether Do knows a command.
 func Edits(cmd string) bool {
 	switch cmd {
 	case api.CmdSwitch, api.CmdOnDrop, api.CmdAddApp, api.CmdRemoveApp, api.CmdProtect, api.CmdUnprotect,
-		api.CmdNameNetwork, api.CmdImport, api.CmdExport, api.CmdCheckRules:
+		api.CmdNameNetwork, api.CmdImport, api.CmdExport, api.CmdCheckRules, api.CmdProtected:
 		return true
 	}
 	return false
@@ -61,6 +63,9 @@ func (e Editor) Do(cfg *config.Config, q api.Request) (*api.Response, error) {
 	out := &api.Response{}
 	switch q.Cmd {
 	case api.CmdSwitch:
+		if q.Temporary {
+			return nil, fail(api.CodeFailed, "a temporary route needs routing to run. Nothing was changed")
+		}
 		r, err := ResolveRoute(q.Route, e.Adapters, cfg)
 		if err != nil {
 			return nil, fail(api.CodeUnknown, "%v", err)
@@ -117,6 +122,16 @@ func (e Editor) Do(cfg *config.Config, q api.Request) (*api.Response, error) {
 		}
 		out.App = AppInfo(a, cfg)
 		cfg.RemoveApp(q.App)
+
+	case api.CmdProtected:
+		list := ProtectedList(e.Shipped, cfg)
+		some := func(s []string) []string { return append([]string{}, s...) } // never null
+		antiCheats := map[string]bool{}
+		for _, n := range list.AntiCheatFiles {
+			antiCheats[n] = true
+		}
+		out.Protection = &api.Protection{Shipped: some(e.Shipped.Programs), Added: some(cfg.Protected.Add),
+			Removed: some(cfg.Protected.Remove), AntiCheats: keys(antiCheats), Running: some(list.Running())}
 
 	case api.CmdProtect:
 		added, err := Protect(e.Shipped, cfg, q.Program)
@@ -211,7 +226,7 @@ func setDrop(a *config.App, s string) error {
 // AppInfo is what is saved about an app.
 func AppInfo(a *config.App, cfg *config.Config) *api.App {
 	d, _ := engine.ParseOnDrop(a.OnNetworkDown)
-	return &api.App{Name: a.Name, Program: a.Match, Port: a.Port, Route: a.Route, RouteName: RouteName(a.Route, cfg), OnDrop: d.String()}
+	return &api.App{Name: a.Name, Program: a.Match, FoundAt: a.FoundAt, Port: a.Port, Route: a.Route, RouteName: RouteName(a.Route, cfg), OnDrop: d.String()}
 }
 
 // DoWithBackup is Do for the rules in path. Before an import changes

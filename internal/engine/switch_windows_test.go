@@ -433,3 +433,41 @@ func TestDefaultChangeMovesOnlyAppsOnIt(t *testing.T) {
 	}
 	stillOpen(t, ruled)
 }
+
+func TestRevertToDownNetworkFollowsTheRule(t *testing.T) {
+	srv := sourceServer(t)
+	e, _ := newEngine(t, App{ID: "a", Name: "App", Route: Via(lo1)}, App{ID: "f", Name: "Falls", Route: Via(lo1), OnDrop: DropFallback})
+	e.SetAdapters(bothNets()[:1]) // LO2 unplugged
+	for id, want := range map[string]string{"a": "blocked: LO2", "f": "default network (fallback"} {
+		if _, err := e.Revert(id, Via(lo2)); err != nil {
+			t.Fatal(err)
+		}
+		if st, _ := e.App(id); !strings.HasPrefix(st.Effective, want) {
+			t.Errorf("%s is on %q, want %q", id, st.Effective, want)
+		}
+	}
+	if c, src, err := connect(t, e, "a", srv); err == nil {
+		c.Close()
+		t.Fatalf("the app got out from %s although its rule blocks it", src)
+	}
+	e.SetAdapters(bothNets())
+	mustConnect(t, e, "a", srv, "127.0.0.2").Close()
+}
+
+func TestBlockedAppIsReportedOnce(t *testing.T) {
+	srv := sourceServer(t)
+	e, rec := newEngine(t, App{ID: "a", Name: "App", Route: BlockRoute()})
+	count := func() int { return strings.Count(strings.Join(rec.texts(), "|"), "tried to go online") }
+	for range 3 {
+		connect(t, e, "a", srv)
+	}
+	if n := count(); n != 1 {
+		t.Errorf("reported %d times, want 1: %q", n, rec.texts())
+	}
+	e.Switch("a", Via(lo1))
+	e.Switch("a", BlockRoute())
+	connect(t, e, "a", srv)
+	if n := count(); n != 2 {
+		t.Errorf("after a new switch to block: %d reports, want 2", n)
+	}
+}

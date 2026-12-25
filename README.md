@@ -8,9 +8,9 @@ them while they're running.
 I'm building it because I wanted to use both connections at once and decide for
 myself which app gets which.
 
-**It isn't finished yet.** It runs in the background and can move normal apps
-that know nothing about proxies, but you still control it by typing commands.
-There's no window, no tray icon and no installer.
+**It isn't finished yet.** It has a window and a tray icon now, and it moves
+normal apps that know nothing about proxies. There's no installer, so you have to
+build it yourself.
 
 ## Where it's at
 
@@ -22,6 +22,7 @@ Working:
 - gives each app its own local proxy port, for both TCP and UDP
 - moves one app to another network without touching the others, whether or not
   the app has a proxy setting
+- has a window and a tray icon where you move apps between networks
 - runs in the background as a Windows service, so it keeps going when you close
   the window and starts with Windows
 - keeps your rules in one file you can read and edit, and uses changes while
@@ -31,7 +32,6 @@ Working:
 
 Still to come:
 
-- a proper desktop app with a tray icon
 - an installer
 
 I tried it on a Discord call. The call stayed connected when I switched networks
@@ -45,18 +45,23 @@ went.
 
 ## Getting it running
 
-You'll need Windows 11, [Git](https://git-scm.com/downloads) and
-[Go](https://go.dev/dl/) 1.27.5 or newer. You'll also want two networks
+You'll need Windows 11, [Git](https://git-scm.com/downloads),
+[Go](https://go.dev/dl/) 1.27.5 or newer and [Node.js](https://nodejs.org/) (I
+use version 24; it's only needed to fetch React). You'll also want two networks
 connected, otherwise there's nothing to choose between.
 
 ```powershell
 git clone https://github.com/kirunithrayan/splitlink.git
-cd splitlink
-go build -o bin/splitlink.exe ./cmd/splitlink
+cd splitlink\ui
+npm ci --ignore-scripts
+cd ..
+go run ./tools/build
 .\bin\splitlink.exe diag --probe
 ```
 
-That last command just looks at your networks. It doesn't change anything.
+That makes two programs in `bin`: `splitlink-app.exe` is the window, and
+`splitlink.exe` is the service and the commands. Keep them together. The last
+command just looks at your networks. It doesn't change anything.
 
 Windows sometimes drops WiFi when you plug a phone in. If that happens to you,
 run this once as administrator. It tells Windows to keep both, and it writes
@@ -79,16 +84,51 @@ Those are the versions I tested. The driver is free for personal use. Its
 installer also adds the author's certificate to Windows' trusted publishers, and
 uninstalling it doesn't take that out again.
 
-Then open a terminal **as administrator** and install the service:
+Now open `bin\splitlink-app.exe` and click **Install service**. Windows asks for
+permission once. If you'd rather type it, run this in a terminal opened **as
+administrator**:
 
 ```powershell
 .\bin\splitlink.exe service install
 ```
 
-This copies the program to `C:\Program Files\SplitLink` and starts it. You only
-need administrator rights for this part. After that, normal windows work, but
-only from the Windows account that was signed in when you installed it. If you
-build a newer version later, run the same command again to update it.
+Either way it copies `splitlink.exe` to `C:\Program Files\SplitLink` and starts it.
+You only need administrator rights for this part. After that it works without
+them, but only from the Windows account that was signed in when you installed it.
+If you build a newer version later, run the command again to update it.
+
+## The app
+
+Every network is a line, and your apps are the stops on it. Drag an app to another
+line and it moves there straight away. You can also click it and pick from a list.
+Drop it on **Blocked** to keep it offline.
+
+- **Home** has the on/off switch, and the speed, ping and packet loss of each
+  network.
+- **Apps** is where you add apps, from the ones running now or by choosing an
+  `.exe`. Tick several to move them together.
+- **Networks** lets you give a network a nickname and choose the default one.
+- **Settings** has the theme, starting with Windows, your protected programs,
+  import and export, the log, and a button that puts your original network settings
+  back.
+
+When you pick a network you can tick the box to keep it only until the app closes.
+After that the app goes back to its normal rule.
+
+Closing the window leaves an icon next to the clock. Windows may hide it behind the
+**^** arrow. Right-click it to move an app or turn routing on or off without opening
+the window. If you choose Quit, it asks whether routing should stop too. If you keep
+it, or if the app crashes, your apps stay where you put them.
+
+It sends a Windows notification when a network drops or comes back, when a rule
+blocks an app, and when an app doesn't reconnect after you moved it. You can turn
+those off.
+
+While you're looking at the window, it pings 1.1.1.1 through each network to measure
+the ping and packet loss. It stops when you close or minimise it.
+
+Everything below can be done in the app too. The commands are there if you prefer
+typing.
 
 ## Picking a network for an app
 
@@ -128,13 +168,16 @@ Now the fun part. Try any of these, then run the `curl` command again:
 ```
 
 Only that app is touched. Everything else carries on. To move several at once,
-put commas between them: `switch Curl,Discord WiFi`.
+put commas between them: `switch Curl,Discord WiFi`. To move one only until it
+closes, use `switch --temporary Curl WiFi`.
 
 `status` shows where every app's traffic goes right now, and `log` shows what
 SplitLink has been doing.
 
-If an app was already open when you added it, restart it. Until then it may keep
-its old connections.
+If an app was already open when you added it, SplitLink closes the connections it
+had, and the app connects again on its network. Windows can't close IPv6
+connections this way, so if an app still seems to be on the old network, restart
+it.
 
 If an app's network goes down, the app is blocked until it comes back, so it
 never quietly ends up on the wrong one. If you'd rather it used the default
@@ -279,6 +322,11 @@ and leaves it there.
 
 ## If something goes wrong
 
+**I can't find the window.** Look for the icon next to the clock, or behind the
+**^** arrow. Starting the app again also brings the window back.
+
+**The app says the service isn't installed.** Click **Install service**.
+
 **It only shows one network.** Connect the second one. If WiFi disappears when
 you plug your phone in, run `setup` as administrator.
 
@@ -300,7 +348,8 @@ without SplitLink too.
 
 ## Removing it
 
-Run this as administrator:
+If you turned on "Start with Windows", turn it off in the app's settings first.
+Then quit the app and run this as administrator:
 
 ```powershell
 .\bin\splitlink.exe service uninstall --delete-rules
@@ -308,7 +357,10 @@ Run this as administrator:
 
 That stops the service, puts your network settings back, undoes `setup` and
 removes everything it installed. Leave out `--delete-rules` if you want to keep
-your rules for later. Then delete the folder you built it in.
+your rules for later. Then delete the folder you built it in, and the app's own
+settings in `%APPDATA%\SplitLink` and `%LOCALAPPDATA%\SplitLink`. A few small
+registry entries for its notifications stay behind. The installer will take care of
+those.
 
 If you never installed the service, close the engine window and run `setup
 --undo` instead.
@@ -323,7 +375,11 @@ go test -short ./...
 go test ./...
 ```
 
-The first one is quick and works offline. The second one uses every network
+To work on how the window looks, run `go run ./tools/build -preview 8931` and open
+`http://localhost:8931`. It uses made-up apps and networks, so nothing on your PC
+changes. The app itself never opens a port like that.
+
+The first test command is quick and works offline. The second one uses every network
 you're connected to and downloads a few MB on each. The tests that change real
 network settings only run as administrator, with `-tags admin`.
 

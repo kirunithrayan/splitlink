@@ -2,3 +2,10 @@
 *.exe
 *.test
 /state/
+
+# Made by tools/build and npm
+/cmd/splitlink-app/*.syso
+/ui/node_modules/
+/ui/dist/*
+!/ui/dist/.gitignore
+/.claude/

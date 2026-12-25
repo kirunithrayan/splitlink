@@ -23,6 +23,12 @@ import (
 )
 
 func main() {
+	// Windows' permission prompt drops the environment, so the app names a
+	// test installation here instead of in SPLITLINK_INSTANCE.
+	if len(os.Args) > 2 && os.Args[1] == "--instance" {
+		os.Setenv("SPLITLINK_INSTANCE", os.Args[2])
+		os.Args = append(os.Args[:1], os.Args[3:]...)
+	}
 	if len(os.Args) < 2 {
 		usage(os.Stderr)
 		os.Exit(2)
@@ -74,7 +80,7 @@ func main() {
 }
 
 func usage(w io.Writer) {
-	fmt.Fprint(w, `SplitLink - per-app network router (Phases 0-5)
+	fmt.Fprint(w, `SplitLink - per-app network router
 
 Usage:
   splitlink diag [flags]              List adapters, metrics and routes (read-only)
@@ -95,7 +101,7 @@ Usage:
   splitlink app route <name> <net|default|block> [--on-down block|fallback]
                                       Save an app's rule
   splitlink app remove <name>         Stop managing an app
-  splitlink switch <app>[,<app>...] <net|default|block>
+  splitlink switch [--temporary] <app>[,<app>...] <net|default|block>
                                       Move apps to another network and save it
   splitlink protect [list]            Show the programs that are never redirected
   splitlink protect add <exe>         Protect a program: it only follows the default network

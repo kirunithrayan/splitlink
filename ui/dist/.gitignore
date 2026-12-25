@@ -1,0 +1,3 @@
+# The window is bundled into this folder by: go run ./tools/build
+*
+!.gitignore

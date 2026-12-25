@@ -27,6 +27,7 @@ const (
 	EventDefaultChanged EventKind = "default-changed" // apps on the default were moved
 	EventReconnected    EventKind = "reconnected"     // a switched app receives data again
 	EventNotReconnected EventKind = "not-reconnected" // a switched app received nothing
+	EventBlocked        EventKind = "blocked"         // an app was kept offline by its rule
 )
 
 // Event is something the user should hear about. Network drops and
@@ -91,6 +92,11 @@ type appState struct {
 	addr netip.AddrPort
 	bind socks.Binding
 	gen  int // counts switches
+
+	// When the user was last told that the app wanted to go online but its
+	// rule blocks it, and gen at that time.
+	toldAt  time.Time
+	toldGen int
 }
 
 // New returns an empty engine.
@@ -260,6 +266,7 @@ func (e *Engine) Add(app App) error {
 	srv.Label = app.Name
 	srv.Logf = e.Logf
 	srv.Verbose = e.Verbose
+	srv.OnRefused = func(b socks.Binding) { e.blocked(a, b) }
 	addr := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), app.Port)
 	if err := srv.Listen(addr.String()); err != nil {
 		return fmt.Errorf("port for %s (%s): %w", app.Name, addr, err)
@@ -292,7 +299,14 @@ func (e *Engine) Remove(id string) error {
 // socks.Server.Switch). Other apps are not touched. If the target
 // network is not connected, nothing changes and ErrNetworkDown is
 // returned. Saving the rule is the caller's job.
-func (e *Engine) Switch(id string, to Route) (SwitchResult, error) {
+func (e *Engine) Switch(id string, to Route) (SwitchResult, error) { return e.move(id, to, false) }
+
+// Revert is Switch back to the saved route after a temporary one. It also
+// moves the app if that network is not connected: then the app's rule for
+// a dropped network applies.
+func (e *Engine) Revert(id string, to Route) (SwitchResult, error) { return e.move(id, to, true) }
+
+func (e *Engine) move(id string, to Route, evenIfDown bool) (SwitchResult, error) {
 	e.mu.Lock()
 	a, ok := e.apps[id]
 	if !ok {
@@ -300,7 +314,7 @@ func (e *Engine) Switch(id string, to Route) (SwitchResult, error) {
 		return SwitchResult{}, ErrUnknownApp
 	}
 	res := SwitchResult{From: a.Route, To: to}
-	if to.Kind == RouteNetwork {
+	if to.Kind == RouteNetwork && !evenIfDown {
 		if _, up := e.usable(to.Network); !up {
 			name := e.netName(to.Network)
 			e.mu.Unlock()
@@ -322,12 +336,30 @@ func (e *Engine) Switch(id string, to Route) (SwitchResult, error) {
 	}
 	ev := Event{Time: time.Now(), Kind: EventSwitched, AppID: a.ID, App: a.Name, Text: text}
 	a.gen++
-	if to.Kind != RouteBlock {
+	if a.bind.Mode == socks.ModeDefault || a.bind.Mode == socks.ModeNetwork && a.bind.Up {
 		e.watchReconnect(a, res.TCP > 0, res.UDP > 0, res.Effective, e.reconnectWait)
 	}
 	e.mu.Unlock()
 	e.emit([]Event{ev})
 	return res, nil
+}
+
+// blocked tells the user, once per switch and hour, that an app wanted to
+// go online although its rule blocks it.
+func (e *Engine) blocked(a *appState, b socks.Binding) {
+	if b.Mode != socks.ModeBlock {
+		return // its network dropped, which was reported then
+	}
+	e.mu.Lock()
+	told := !a.toldAt.IsZero() && a.toldGen == a.gen && time.Since(a.toldAt) < time.Hour
+	if !told {
+		a.toldAt, a.toldGen = time.Now(), a.gen
+	}
+	ev := Event{Time: time.Now(), Kind: EventBlocked, AppID: a.ID, App: a.Name, Text: a.Name + " tried to go online and was blocked by its rule"}
+	e.mu.Unlock()
+	if !told {
+		e.emit([]Event{ev})
+	}
 }
 
 // SwitchMany moves several apps to one route. Each result or error is
