@@ -57,12 +57,11 @@ through any connected network, and switches it live at any time. Go (module
 5. Windows service and named pipe, tested without the UI. DONE (2026-12-23):
    `splitlink service install|uninstall|start|stop|status`, `switch`, `start`,
    `stop`, `default set|clear`, `log`. Not tested: a reboot (Phase 7).
-6. Desktop app and tray. BUILT (2026-12-25), checked with WiFi only: every
-   screen, the tray menu, notifications, closing to the tray, Quit. Still to do
-   with the phone connected: moving an app between two networks in the window,
-   changing the default there, a network dropping while apps use it, and the
-   elevated TestAdmin* tests (engine, rules and service changed since they last
-   ran).
+6. Desktop app and tray. BUILT (2026-12-25). The elevated TestAdmin* tests
+   pass with both networks. The window was checked with WiFi only: every screen,
+   the tray menu, notifications, closing to the tray, Quit. Still to do in the
+   window with the phone connected: moving an app between two networks, changing
+   the default, and a network dropping while apps use it.
 7. Installer. Test install, reboot, crash recovery and uninstall.
 
 Do not start the UI until Phase 3 is proven to work.
