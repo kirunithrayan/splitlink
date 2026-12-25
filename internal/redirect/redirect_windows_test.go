@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 )
 
@@ -54,6 +55,7 @@ type fakeService struct {
 	starts   int
 	onStart  func()
 	pid      uint32
+	shutdown bool // Windows shuts down and refuses to stop services
 }
 
 func (f *fakeService) Start() error {
@@ -69,7 +71,13 @@ func (f *fakeService) Start() error {
 	f.state = svc.Running
 	return nil
 }
-func (f *fakeService) Stop() error { f.set(svc.Stopped); return nil }
+func (f *fakeService) Stop() error {
+	if f.shutdown {
+		return windows.ERROR_SHUTDOWN_IN_PROGRESS
+	}
+	f.set(svc.Stopped)
+	return nil
+}
 func (f *fakeService) State() (svc.State, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -128,6 +136,39 @@ func TestStartAndCloseRestore(t *testing.T) {
 			t.Error("a state file was left behind")
 		}
 	}
+}
+
+// Windows ends ProxiFyre itself when it shuts down, and stops no service on
+// request any more. That must not count as a crash at the next start.
+func TestCloseWhileWindowsShutsDown(t *testing.T) {
+	dir := t.TempDir()
+	cfg, state := filepath.Join(dir, "app-config.json"), filepath.Join(dir, "state")
+	os.WriteFile(cfg, []byte("theirs"), 0o644)
+	f := &fakeService{state: svc.Stopped}
+	r, _, err := openWith(state, f, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Start(context.Background(), []byte("ours")); err != nil {
+		t.Fatal(err)
+	}
+	f.shutdown = true
+	begin := time.Now()
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(begin); d > time.Second {
+		t.Errorf("took %v; Windows gives services little time then", d)
+	}
+	if got := read(t, cfg); got != "theirs" {
+		t.Errorf("configuration after a shutdown is %q", got)
+	}
+	f = &fakeService{state: svc.Stopped} // the PC was started again
+	r, recovered, err := openWith(state, f, cfg)
+	if err != nil || recovered {
+		t.Errorf("the next start sees a crash: %v %v", recovered, err)
+	}
+	r.Close()
 }
 
 func TestRecoverAfterCrash(t *testing.T) {

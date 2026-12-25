@@ -113,7 +113,7 @@ func Open(dir string, logf func(string, ...any)) (*Manager, *RestoreReport, erro
 	if old == nil {
 		return m, nil, nil
 	}
-	rep := m.restore(old)
+	rep := m.restore(old, false)
 	m.keepPending(rep)
 	return m, &rep, nil
 }
@@ -336,11 +336,20 @@ func (m *Manager) Stop() RestoreReport {
 
 // Restore puts every saved setting back, verifies it and ends the session,
 // but keeps the lock, so that another session can be started.
-func (m *Manager) Restore() RestoreReport {
+func (m *Manager) Restore() RestoreReport { return m.end(false) }
+
+// RestoreAtShutdown is Restore for when Windows shuts down. PowerShell,
+// which reads the "ignore default routes" flags, does not work any more then
+// (measured 2026-12-25), so they are taken as last known, and a program runs
+// only if a flag has to be put back. What fails stays in the session file for
+// the next start; a restart clears these settings anyway.
+func (m *Manager) RestoreAtShutdown() RestoreReport { return m.end(true) }
+
+func (m *Manager) end(shutdown bool) RestoreReport {
 	if m.sess == nil {
 		return RestoreReport{Complete: true}
 	}
-	rep := m.restore(m.sess)
+	rep := m.restore(m.sess, shutdown)
 	m.sess = nil
 	m.keepPending(rep)
 	return rep
@@ -379,16 +388,35 @@ func (m *Manager) RestorePending() (rep RestoreReport, ok bool) {
 	if err != nil || left == nil {
 		return rep, false
 	}
-	rep = m.restore(left)
+	rep = m.restore(left, false)
 	m.keepPending(rep)
 	return rep, true
 }
 
+// Tests replace these: they bring networks of their own.
+var (
+	readFast = Read
+	readFull = ReadFull
+)
+
+// readKnown is a fast read with the flags as last known.
+func (m *Manager) readKnown() (*Snapshot, error) {
+	snap, err := readFast()
+	if err == nil {
+		m.overlayDDR(snap)
+	}
+	return snap, err
+}
+
 // restore writes back every saved setting of s, verifies the result from a
 // fresh read, and removes the session file only when nothing is left to do.
-func (m *Manager) restore(s *Session) RestoreReport {
+func (m *Manager) restore(s *Session, shutdown bool) RestoreReport {
 	var rep RestoreReport
-	snap, err := ReadFull()
+	read := readFull
+	if shutdown {
+		read = m.readKnown
+	}
+	snap, err := read()
 	if err != nil {
 		rep.Errors = append(rep.Errors, err)
 		return rep
@@ -404,17 +432,26 @@ func (m *Manager) restore(s *Session) RestoreReport {
 			if want == nil || !cf.Present || cf.Setting.Same(*want) {
 				continue
 			}
-			if err := ApplySetting(it.LUID, f, *want); err != nil {
+			var err error
+			if shutdown && cf.Setting.DisableDefaultRoutes == want.DisableDefaultRoutes {
+				_, err = setMetric(it.LUID, f, *want)
+			} else {
+				err = ApplySetting(it.LUID, f, *want)
+			}
+			if err != nil {
 				rep.Errors = append(rep.Errors, fmt.Errorf("%s %s: %w", sv.Alias, f, err))
 				continue
+			}
+			if m.ddr != nil {
+				m.ddr[ddrKey(sv.GUID, f)] = want.DisableDefaultRoutes
 			}
 			rep.Applied = append(rep.Applied, Change{GUID: sv.GUID, Alias: sv.Alias, Family: f, From: cf.Setting, To: *want,
 				Reason: "restore original"})
 		}
 	}
 
-	// Verify from a fresh, accurate read.
-	after, err := ReadFull()
+	// Verify from a fresh read.
+	after, err := read()
 	if err != nil {
 		rep.Errors = append(rep.Errors, err)
 		return rep

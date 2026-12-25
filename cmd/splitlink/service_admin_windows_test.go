@@ -291,6 +291,20 @@ func TestAdminService(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Logf("service killed: running again after %d ms", time.Since(at).Milliseconds())
+	// The call can be back for a moment before that, through the redirector
+	// that the killed service left running and the new one restarts.
+	for routed := false; !routed; time.Sleep(50 * time.Millisecond) {
+		r, err := i.Call(context.Background(), api.Request{Cmd: api.CmdStatus})
+		if routed = err == nil && !r.Status.Held; routed {
+			for _, a := range r.Status.Apps {
+				routed = routed && a.Now != ""
+			}
+		}
+		if !routed && time.Since(at) > 40*time.Second {
+			t.Fatalf("the service does not route again: %+v, %v", r, err)
+		}
+	}
+	t.Logf("service killed: routing again after %d ms", time.Since(at).Milliseconds())
 	notElsewhere("service killed", at, 0)
 	who("managed app after the crash", b.callExe, other)
 	if out := user("status"); !strings.Contains(out, "chosen by you: "+def.Alias) {

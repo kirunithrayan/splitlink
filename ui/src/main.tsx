@@ -102,7 +102,7 @@ function Window() {
     if (r?.status?.problem) say("fail", sentence(r.status.problem));
     r?.notes?.forEach((n) => say("warn", n));
   };
-  const alarm = status && !status.paused && (status.problem || (status.held && "The redirector is not running, so managed apps are blocked until it is back.") || (status.unseen && `Managed apps are blocked on ${status.unseen}, because the redirector does not see it. Apps whose rule allows the default network still work there.`));
+  const alarm = status && !status.paused && (status.problem || (status.held && "The redirector is starting. Managed apps are blocked until it is ready, unless their rule allows the default network.") || (status.unseen && `Managed apps are blocked on ${status.unseen}, because the redirector does not see it. Apps whose rule allows the default network still work there.`));
   return (
     <div className="window">
       <nav aria-label="Screens">

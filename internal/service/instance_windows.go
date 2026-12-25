@@ -168,8 +168,8 @@ func (i Instance) RunService(user, version string) error {
 
 func (h *handler) Execute(_ []string, requests <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
 	status <- svc.Status{State: svc.StartPending, WaitHint: 20000}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
 	up, done := make(chan struct{}), make(chan error, 1)
 	served := make(chan struct{})
 	go func() {
@@ -193,12 +193,15 @@ func (h *handler) Execute(_ []string, requests <-chan svc.ChangeRequest, status 
 			switch r.Cmd {
 			case svc.Interrogate:
 				status <- r.CurrentStatus
-			case svc.Stop, svc.Shutdown:
+			case svc.Stop:
 				status <- svc.Status{State: svc.StopPending, WaitHint: 60000}
-				cancel()
+				cancel(nil)
+			case svc.Shutdown:
+				status <- svc.Status{State: svc.StopPending, WaitHint: 60000}
+				cancel(ErrShutdown)
 			}
 		case err := <-done:
-			cancel()
+			cancel(nil)
 			if up == nil {
 				<-served
 			}

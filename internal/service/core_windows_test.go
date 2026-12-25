@@ -64,6 +64,13 @@ func (f *fakeNets) Restore() netmgr.RestoreReport {
 	f.note("restored")
 	return netmgr.RestoreReport{Complete: true}
 }
+func (f *fakeNets) RestoreAtShutdown() netmgr.RestoreReport {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sess = nil
+	f.note("restored-at-shutdown")
+	return netmgr.RestoreReport{Complete: true}
+}
 func (f *fakeNets) RestorePending() (netmgr.RestoreReport, bool) {
 	return netmgr.RestoreReport{}, false
 }
@@ -87,9 +94,12 @@ func (g *fakeGuard) Close() error                               { return g.Unblo
 func (g *fakeGuard) Attempts() (<-chan firewall.Attempt, error) { return nil, nil }
 func (g *fakeGuard) blocked() int                               { g.mu.Lock(); defer g.mu.Unlock(); return len(g.now) }
 
-type fakeRedirector struct{ slow time.Duration }
+type fakeRedirector struct{ slowStart, slow time.Duration }
 
-func (f *fakeRedirector) Start(context.Context, []byte) error { return nil }
+func (f *fakeRedirector) Start(context.Context, []byte) error {
+	time.Sleep(f.slowStart)
+	return nil
+}
 func (f *fakeRedirector) Reload(context.Context, []byte) error {
 	time.Sleep(f.slow)
 	return nil
@@ -113,6 +123,7 @@ type bed struct {
 	noRedir error
 	pipe    string
 	stop    func()
+	end     context.CancelCauseFunc // what Windows does to the service
 	exe     string
 }
 
@@ -161,7 +172,8 @@ func newBed(t *testing.T, rulesText string) *bed {
 func (b *bed) start() {
 	b.t.Helper()
 	b.pipe = fmt.Sprintf("SplitLinkTest-%d-%d", os.Getpid(), pipes.Add(1)) // the clock is too coarse for a name
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancelCause(context.Background())
+	b.end = cancel
 	up, done := make(chan struct{}), make(chan error, 1)
 	var serving sync.WaitGroup
 	go func() {
@@ -184,7 +196,7 @@ func (b *bed) start() {
 	var once sync.Once
 	b.stop = func() {
 		once.Do(func() {
-			cancel()
+			cancel(nil)
 			serving.Wait()
 			if err := <-done; err != nil {
 				b.t.Error(err)
@@ -349,6 +361,20 @@ func TestDefaultNetwork(t *testing.T) {
 	}
 }
 
+// Windows is about to restart: programs may not start any more, so the
+// default network is put back without them.
+func TestShutdown(t *testing.T) {
+	t.Parallel()
+	b := newBed(t, "")
+	b.start()
+	b.must(api.Request{Cmd: api.CmdSetDefault, Network: "A"})
+	b.end(ErrShutdown)
+	b.stop()
+	if got := b.nets.took(); got != "default=A restored-at-shutdown closed" {
+		t.Errorf("did %q", got)
+	}
+}
+
 func TestStopAndStartRouting(t *testing.T) {
 	t.Parallel()
 	b := newBed(t, strings.Replace(oneApp, `{"apps"`, `{"defaultNetwork": "B", "apps"`, 1))
@@ -415,7 +441,7 @@ func TestRoutingIsTriedAgain(t *testing.T) {
 func TestStatusDoesNotWait(t *testing.T) {
 	t.Parallel()
 	b := newBed(t, oneApp)
-	b.redir.slow = 700 * time.Millisecond
+	b.redir.slow = 2 * time.Second
 	b.start()
 	b.eventually("routing", func() bool { return b.status().Apps[0].Now == "A" })
 	done := make(chan struct{})
@@ -430,10 +456,30 @@ func TestStatusDoesNotWait(t *testing.T) {
 		slowest = max(slowest, time.Since(began))
 		return s.Held
 	})
-	if slowest > 300*time.Millisecond {
+	if slowest > time.Second { // a busy PC took 0.4 s
 		t.Errorf("a status took %s", slowest)
 	}
 	<-done
+}
+
+// Until the redirector runs, managed apps are blocked. The status must not
+// say that they use the default network then.
+func TestStatusWhileRoutingStarts(t *testing.T) {
+	t.Parallel()
+	b := newBed(t, oneApp)
+	b.redir.slowStart = 500 * time.Millisecond
+	b.start()
+	for _, step := range []string{"after the service starts", "after routing is switched on"} {
+		b.eventually("the app is blocked "+step, func() bool {
+			s := b.status()
+			return s.Held && s.Apps[0].Now == "" && b.guard.blocked() == 1
+		})
+		b.eventually("routing "+step, func() bool { s := b.status(); return !s.Held && s.Apps[0].Now == "A" })
+		if s := b.must(api.Request{Cmd: api.CmdStop}).Status; s.Held {
+			t.Errorf("%s, then stopped: %+v", step, s)
+		}
+		go b.ask(api.Request{Cmd: api.CmdStart})
+	}
 }
 
 func TestNames(t *testing.T) {

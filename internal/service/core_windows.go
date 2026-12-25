@@ -8,6 +8,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -34,6 +35,7 @@ type Networks interface {
 	Retarget(guid string) ([]netmgr.Change, []string, error)
 	Reconcile() ([]netmgr.Change, error)
 	Restore() netmgr.RestoreReport
+	RestoreAtShutdown() netmgr.RestoreReport
 	RestorePending() (netmgr.RestoreReport, bool)
 	Close()
 }
@@ -81,7 +83,7 @@ type Core struct {
 	run     *rules.Runner // nil while nothing is routed
 	paused  bool
 	problem string
-	held    bool // a start that failed left managed apps blocked
+	held    bool // routing starts or could not start, and managed apps are blocked
 	waiting bool // the chosen default network is not connected
 }
 
@@ -124,6 +126,9 @@ func NewCore(rulesFile, stateDir, logFile, version string) *Core {
 		said:     map[string]string{},
 	}
 }
+
+// ErrShutdown is why Run's context ends when Windows shuts down.
+var ErrShutdown = errors.New("Windows is shutting down")
 
 // Run does the service's work until ctx ends, then puts everything back.
 // ready is called once commands can be answered, before anything is routed.
@@ -183,6 +188,9 @@ func (c *Core) Run(ctx context.Context, ready func() error) (err error) {
 	}
 	c.op.Lock()
 	defer c.op.Unlock()
+	if context.Cause(ctx) == ErrShutdown {
+		c.log.logf("%v", ErrShutdown)
+	}
 	c.stopRouting()
 	c.restoreDefault()
 	return nil
@@ -297,6 +305,9 @@ func (c *Core) startRouting() {
 		run.Guard = c.guard
 	}
 	c.tried = rules.FileState(c.RulesFile)
+	c.mu.Lock()
+	c.held = c.guard != nil // until the redirector runs
+	c.mu.Unlock()
 	err := run.Start(c.ctx)
 	if err != nil {
 		c.mu.Lock()
@@ -362,8 +373,13 @@ func (c *Core) report(rep netmgr.RestoreReport) {
 }
 
 func (c *Core) restoreDefault() {
-	if c.nets.Session() != nil {
-		c.log.logf("putting Windows' own network settings back")
+	if c.nets.Session() == nil {
+		return
+	}
+	c.log.logf("putting Windows' own network settings back")
+	if context.Cause(c.ctx) == ErrShutdown {
+		c.report(c.nets.RestoreAtShutdown())
+	} else {
 		c.report(c.nets.Restore())
 	}
 }

@@ -392,7 +392,12 @@ func (r *Redirector) stop() error {
 			return nil
 		}
 		if !asked && st == svc.Running {
-			if err := r.svc.Stop(); err != nil && !errors.Is(err, windows.ERROR_SERVICE_NOT_ACTIVE) {
+			switch err := r.svc.Stop(); {
+			case errors.Is(err, windows.ERROR_SHUTDOWN_IN_PROGRESS):
+				// Windows takes no more orders and ends it by itself. It is
+				// done with its configuration, which it reads only at start.
+				return nil
+			case err != nil && !errors.Is(err, windows.ERROR_SERVICE_NOT_ACTIVE):
 				return fmt.Errorf("stopping %s: %w", ServiceName, err)
 			}
 			asked = true

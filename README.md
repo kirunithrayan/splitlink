@@ -315,6 +315,9 @@ keeps those offline.
 **Only connections your app opens itself are moved.** If another computer connects
 to your app, as with torrents, the answers go back the way it came.
 
+**A rule for WiFi means any WiFi.** If your laptop joins another one, the apps you
+put on WiFi go along, even if it's your phone's hotspot.
+
 **I haven't tried it with a VPN.** ProxiFyre may not notice every kind. If it
 doesn't, your managed apps are blocked while the VPN is on, except those you
 allowed to use the default network, and SplitLink says so.

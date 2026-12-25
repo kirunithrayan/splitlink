@@ -126,16 +126,36 @@ func familyFrom(fi netinfo.FamilyInfo) FamilyState {
 	}
 }
 
-// ApplySetting writes one family's Setting to an interface
-// (SetIpInterfaceEntry). It needs administrator rights.
+// ApplySetting writes one family's Setting to an interface. It needs
+// administrator rights.
 func ApplySetting(luid uint64, f Family, s Setting) error {
+	ifIndex, err := setMetric(luid, f, s)
+	if err != nil {
+		return err
+	}
+	// SetIpInterfaceEntry accepts DisableDefaultRoutes but Windows ignores
+	// it (measured 2026-12-19: the route stayed in use). netsh's
+	// ignoredefaultroutes works, so it is always set that way. store=active
+	// means a reboot clears it, like the metric change.
+	return setIgnoreDefaultRoutes(ifIndex, f, s.DisableDefaultRoutes)
+}
+
+// Tests replace these two: they change the PC.
+var (
+	setMetric              = setInterfaceMetric
+	setIgnoreDefaultRoutes = netshIgnoreDefaultRoutes
+)
+
+// setInterfaceMetric is the part of ApplySetting that needs no program
+// (SetIpInterfaceEntry). It returns the interface's index.
+func setInterfaceMetric(luid uint64, f Family, s Setting) (uint32, error) {
 	af := uint16(windows.AF_INET)
 	if f == V6 {
 		af = windows.AF_INET6
 	}
 	row := windows.MibIpInterfaceRow{Family: af, InterfaceLuid: luid}
 	if err := windows.GetIpInterfaceEntry(&row); err != nil {
-		return fmt.Errorf("read %s interface: %w", f, err)
+		return 0, fmt.Errorf("read %s interface: %w", f, err)
 	}
 	if f == V4 {
 		// SetIpInterfaceEntry rejects IPv4 rows with a non-zero site prefix.
@@ -144,7 +164,7 @@ func ApplySetting(luid uint64, f Family, s Setting) error {
 	row.UseAutomaticMetric = boolByte(s.Auto)
 	if !s.Auto {
 		if s.Metric < 1 || s.Metric > maxMetric {
-			return fmt.Errorf("metric %d out of range 1..%d", s.Metric, maxMetric)
+			return 0, fmt.Errorf("metric %d out of range 1..%d", s.Metric, maxMetric)
 		}
 		row.Metric = s.Metric
 	}
@@ -153,18 +173,14 @@ func ApplySetting(luid uint64, f Family, s Setting) error {
 	if r != 0 {
 		err := windows.Errno(r)
 		if err == windows.ERROR_ACCESS_DENIED {
-			return fmt.Errorf("set %s interface: %w (administrator rights needed)", f, err)
+			return 0, fmt.Errorf("set %s interface: %w (administrator rights needed)", f, err)
 		}
-		return fmt.Errorf("set %s interface: %w", f, err)
+		return 0, fmt.Errorf("set %s interface: %w", f, err)
 	}
-	// SetIpInterfaceEntry accepts DisableDefaultRoutes but Windows ignores
-	// it (measured 2026-12-19: the route stayed in use). netsh's
-	// ignoredefaultroutes works, so it is always set that way. store=active
-	// means a reboot clears it, like the metric change above.
-	return setIgnoreDefaultRoutes(row.InterfaceIndex, f, s.DisableDefaultRoutes)
+	return row.InterfaceIndex, nil
 }
 
-func setIgnoreDefaultRoutes(ifIndex uint32, f Family, on bool) error {
+func netshIgnoreDefaultRoutes(ifIndex uint32, f Family, on bool) error {
 	proto := "ipv4"
 	if f == V6 {
 		proto = "ipv6"

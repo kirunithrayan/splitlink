@@ -237,25 +237,35 @@ func serviceStatus() int {
 	}
 	fmt.Fprintln(tw, "\nAPP\tTRAFFIC GOES TO\tRULE\tIF ITS NETWORK DROPS\tOPEN TCP/UDP\tTCP DOWN/UP\tUDP DOWN/UP")
 	for _, a := range s.Apps {
-		now := a.Now
-		switch {
-		case a.Protected != "":
-			now = "default network (protected)"
-		case now == "" || s.Paused:
-			now = "default network"
-		case a.NotFound:
-			now = "default network (program not found yet)"
-		}
 		rule := a.RouteName
 		if a.Waiting {
 			rule += " (when it connects)"
 		}
 		b := func(n int64) string { return bytesHuman(float64(n)) }
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d/%d\t%s/%s\t%s/%s\n", a.Name, now, rule, a.OnDrop, a.TCP, a.UDP,
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d/%d\t%s/%s\t%s/%s\n", a.Name, whereNow(a, s), rule, a.OnDrop, a.TCP, a.UDP,
 			b(a.TCPDown), b(a.TCPUp), b(a.UDPDown), b(a.UDPUp))
 	}
 	tw.Flush()
 	return 0
+}
+
+// whereNow words where an app's traffic goes at this moment.
+func whereNow(a api.App, s *api.Status) string {
+	switch {
+	case a.Protected != "":
+		return "default network (protected)"
+	case a.Now != "" && !s.Paused && a.NotFound:
+		return "default network (program not found yet)"
+	case a.Now != "" && !s.Paused:
+		return a.Now
+	case s.Paused || !s.Held:
+		return "default network"
+	case a.Route == "block":
+		return "blocked by its rule"
+	case a.Route == "default" || a.OnDrop == "fallback":
+		return "default network"
+	}
+	return "blocked for the moment"
 }
 
 // ---- splitlink log ----

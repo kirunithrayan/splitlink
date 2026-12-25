@@ -172,6 +172,12 @@ Do not start the UI until Phase 3 is proven to work.
 - Start-up order matters: put back what a crash left, then the firewall block,
   then the pipe, then routing. A status must never wait for a redirector
   restart (`TestStatusDoesNotWait`).
+- When Windows shuts down it refuses to stop other services (error 1115) and
+  PowerShell's WMI query fails, but the restore needs both. So the service does
+  without them then: `service.ErrShutdown`, `Manager.RestoreAtShutdown`, and
+  `redirect.stop` leaves ProxiFyre to Windows. Otherwise every restart counts as
+  a crash, and putting things back costs 2 s before the firewall block at the next
+  start. A restart clears our network settings by itself (active store only).
 - Read Windows' network settings with `[wmisearcher]`, not the Get-Net*
   commands: 0.6 s instead of 1.8 s, and services get little time at shutdown.
 - A switch resets TCP connections and moves UDP sessions in place (new
@@ -186,7 +192,7 @@ Do not start the UI until Phase 3 is proven to work.
   a download from before its connection opens: up to 2 MB were seen waiting in the
   PC's memory, so the app can read more in a moment than the adapter counts then.
 - Do not run two `go test ./internal/rules` at the same time: both use the ports
-  from 10801.
+  from 10801. The same goes for `./internal/service` (ports from 21821).
 - The app (`cmd/splitlink-app`, Wails 3.2.0) runs as a normal user and only
   sends `api.Request`s. `internal/desktop` holds what it decides (tray lines,
   notices, state) without Wails, so it is tested without a window. `ui/src/api.ts`
