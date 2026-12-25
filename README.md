@@ -322,6 +322,12 @@ put on WiFi go along, even if it's your phone's hotspot.
 doesn't, your managed apps are blocked while the VPN is on, except those you
 allowed to use the default network, and SplitLink says so.
 
+**A few other things I haven't tried.** Setup downloading WebView2, the uninstaller
+taking out ProxiFyre and the driver, and a PC that several people sign in to. My
+laptop has slept three times with SplitLink on, and it carried on by itself
+afterwards. I didn't measure which network the apps used in the first seconds after
+waking up.
+
 **Right after a restart, an app could be faster than SplitLink.** The service starts
 with Windows. In two restarts here it was ready at least seven seconds before the
 first app that starts by itself, and nothing slipped past it. On another PC that

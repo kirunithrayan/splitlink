@@ -21,6 +21,7 @@ import (
 // to the others, and that protected programs are really left alone.
 func TestAdminRules(t *testing.T) {
 	b := newBed(t)
+	startControl(t, b.def, b.other)
 	def, other := b.def, b.other
 	run := func(args ...string) string {
 		t.Helper()

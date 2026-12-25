@@ -70,7 +70,9 @@ through any connected network, and switches it live at any time. Go (module
    8 s before the first of them. Not seen yet: a restart after which the log does
    not say "cleaned up the redirector" (`redirect.stop`, fixed after the last
    restart). Never tested: the WebView2 download from Microsoft, removing the
-   driver, sleep, and the phone coming back after a Fast Startup.
+   driver, a second Windows account, and the phone coming back after a Fast
+   Startup. Sleep: the service went on by itself after three (one of over two
+   hours, lid closed), but no app's traffic was measured.
 
 Do not start the UI until Phase 3 is proven to work.
 
@@ -188,10 +190,16 @@ Do not start the UI until Phase 3 is proven to work.
   outbound sockets, same session towards the app). Closing them instead
   leaves ProxiFyre's dead session in place for seconds.
 - Redirect tests: `go test -tags admin -run
-  'TestAdminRedirect|TestAdminRules|TestAdminService' ./cmd/splitlink/`
-  (elevated, 65 to 100 s each, need both networks and no protected game
-  running). `TestAdminService` runs the commands as a normal user and must see
+  'TestAdminFirstAnswers|TestAdminRedirect|TestAdminRules|TestAdminService'
+  ./cmd/splitlink/` (elevated, 45 to 100 s each, need both networks and no
+  protected game running). `TestAdminService` runs the commands as a normal user and must see
   no answer over the wrong network.
+- Both networks lose UDP for seconds at times. Measured: 9 of 113 exchanges over
+  the phone got no answer to four tries in 6 s, asked directly and through the
+  proxy at the same moments. So elevated tests ask each network directly all the
+  time (`startControl`), and `ask` repeats a question only if the test itself got no
+  answers either. Once (2026-12-25) both managed apps got no UDP answer over WiFi
+  in their first 4 s, cause unknown; not seen again in the next 12 starts.
 - Live tests share adapter counters: never run two of them at the same time. Count
   a download from before its connection opens: up to 2 MB were seen waiting in the
   PC's memory, so the app can read more in a moment than the adapter counts then.

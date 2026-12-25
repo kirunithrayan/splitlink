@@ -96,6 +96,7 @@ func TestAdminService(t *testing.T) {
 	if service.Main.Running() != 0 {
 		t.Skip("stop the installed SplitLink service first")
 	}
+	startControl(t, b.def, b.other)
 	def, other := b.def, b.other
 	before, routes, _ := takeSnap(t)
 	i := testInstance

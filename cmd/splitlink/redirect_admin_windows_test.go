@@ -124,12 +124,23 @@ func (a *testApp) silence(start time.Time) time.Duration {
 
 // ask runs the client and returns its lines without the times. The phone's
 // network sometimes stalls for seconds, so a request that got no answer at
-// all is made once more; an answer over the wrong network never is.
+// all is made once more; an answer over the wrong network never is. Over UDP
+// that needs a proof: the network must not have answered the test itself either.
 func ask(t *testing.T, exe string, args ...string) string {
 	t.Helper()
 	got := askOnce(t, exe, args...)
 	if strings.Contains(got, "Client.Timeout exceeded") {
 		t.Logf("%s %v got no answer, asking again: %s", filepath.Base(exe), args, got)
+		got = askOnce(t, exe, args...)
+	}
+	for range 3 {
+		why, silent := direct.silent(got)
+		if why != "" {
+			t.Logf("%s shows %q; %s", filepath.Base(exe), got, why)
+		}
+		if !silent {
+			break
+		}
 		got = askOnce(t, exe, args...)
 	}
 	return got
@@ -226,14 +237,19 @@ func newBed(t *testing.T) bed {
 	callExe := build("sltest-call.exe", "./testdata/client")
 	webExe := build("sltest-web.exe", "./testdata/client")
 	freeExe := build("sltest-free.exe", "./testdata/client")
+	def, other := twoNetworks(t)
+	return bed{exe, home, callExe, webExe, freeExe, def, other}
+}
 
-	// The two networks and the public address each one shows.
+// twoNetworks returns the default network and the other one, with the public
+// address each of them shows.
+func twoNetworks(t *testing.T) (def, other network) {
+	t.Helper()
 	adapters, err := netinfo.List()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defIdx, _, _ := netmgr.BestRoute(netmgr.CheckTargetV4.Addr())
-	var def, other network
 	for _, a := range adapters {
 		src, ok := a.SourceIPv4()
 		if !a.Up || !a.HasInternetGateway() || !ok {
@@ -255,7 +271,78 @@ func newBed(t *testing.T) bed {
 	if def.ip == "" || other.ip == "" || def.ip == other.ip {
 		t.Skip("needs two connected networks with different public addresses")
 	}
-	return bed{exe, home, callExe, webExe, freeExe, def, other}
+	return def, other
+}
+
+// state says what the engine and the redirector's driver are doing, for a test
+// that failed: bytes sent but none received point at the network.
+func (b bed) state(p *proc) string {
+	fmt.Fprintln(p.in, "status")
+	time.Sleep(500 * time.Millisecond)
+	covered, err := redirect.Networks()
+	return fmt.Sprintf("the redirector covers %s: %v, %s: %v (%v); engine output:\n%s",
+		b.def.Alias, covered[b.def.LUID], b.other.Alias, covered[b.other.LUID], err, p.out.String())
+}
+
+// TestAdminFirstAnswers starts the redirector again and again. As soon as it is
+// ready, two managed apps and one without a rule ask once, at the same moment:
+// every one of these first questions has to be answered over the right network.
+func TestAdminFirstAnswers(t *testing.T) {
+	b := newBed(t)
+	startControl(t, b.def, b.other)
+	for name, path := range map[string]string{"call": b.callExe, "web": b.webExe} {
+		if out, code := runSplitlink(t, b.exe, b.home, "app", "add", name, path, "--route", b.other.GUID); code != 0 {
+			t.Fatal(out)
+		}
+	}
+	t.Cleanup(func() { runSplitlink(t, b.exe, b.home, "restore") })
+	const rounds = 10
+	var slowest time.Duration
+	for round := range rounds {
+		began := time.Now()
+		p := startSplitlinkIn(t, b.exe, b.home, false, true, "engine", "--redirect")
+		t.Cleanup(func() { p.cmd.Process.Kill() })
+		p.waitFor(t, "redirecting 2 app(s)", 40*time.Second)
+		ready := time.Now()
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		var took []string
+		wrong := false
+		for _, c := range []struct {
+			what, exe string
+			want      network
+		}{{"managed app 1", b.callExe, b.other}, {"managed app 2", b.webExe, b.other}, {"unlisted app", b.freeExe, b.def}} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				got := askOnce(t, c.exe, "who")
+				d := time.Since(ready)
+				why, silent := direct.silent(got)
+				mu.Lock()
+				defer mu.Unlock()
+				took = append(took, fmt.Sprintf("%s %d ms", c.what, d.Milliseconds()))
+				switch {
+				case got == both(c.want):
+					slowest = max(slowest, d)
+				case silent:
+					t.Logf("round %d: %s shows %q, but %s", round+1, c.what, got, why)
+				default:
+					wrong = true
+					t.Errorf("round %d: %s shows %q, want %q (%s); %s", round+1, c.what, got, both(c.want), c.want.Alias, why)
+				}
+			}()
+		}
+		wg.Wait()
+		t.Logf("round %d: ready after %d ms; answers: %s", round+1, ready.Sub(began).Milliseconds(), strings.Join(took, ", "))
+		if wrong {
+			t.Log(b.state(p))
+		}
+		fmt.Fprintln(p.in, "quit")
+		if code := p.wait(t, 40*time.Second); code != 0 {
+			t.Fatalf("engine exit code %d:\n%s", code, p.out.String())
+		}
+	}
+	t.Logf("slowest right answer %d ms after the redirector was ready", slowest.Milliseconds())
 }
 
 // TestAdminRedirect runs the real program with ProxiFyre and ordinary apps
@@ -264,6 +351,7 @@ func newBed(t *testing.T) bed {
 // redirector dying, and the clean-up.
 func TestAdminRedirect(t *testing.T) {
 	b := newBed(t)
+	startControl(t, b.def, b.other)
 	exe, home, callExe, webExe, freeExe, def, other := b.exe, b.home, b.callExe, b.webExe, b.freeExe, b.def, b.other
 	for name, path := range map[string]string{"call": callExe, "web": webExe} {
 		if out, code := runSplitlink(t, exe, home, "app", "add", name, path, "--route", other.GUID); code != 0 {
@@ -307,7 +395,7 @@ func TestAdminRedirect(t *testing.T) {
 	}
 	wg.Wait()
 	if t.Failed() {
-		t.Fatalf("engine output:\n%s", p.out.String())
+		t.Fatal(b.state(p))
 	}
 
 	// 2. Adapter counters agree.
