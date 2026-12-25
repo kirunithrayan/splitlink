@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"time"
 
 	"splitlink/internal/winpolicy"
 )
@@ -51,24 +50,12 @@ func cmdSetup(args []string) int {
 		if !needAdmin("Changing this Windows policy") {
 			return 1
 		}
-		if rec.WCMMinimizeConnections == nil {
-			rec.WCMMinimizeConnections = &winpolicy.Record{Original: cur, SavedAt: time.Now()}
-			if err := rec.Save(home); err != nil {
-				fmt.Fprintln(os.Stderr, "error: could not record the original value, nothing was changed:", err)
-				return 1
-			}
-			fmt.Println("  recorded the original value in", home+`\`+winpolicy.ChangesFile)
-		}
-		if err := winpolicy.SetMinimize(winpolicy.AllowSimultaneous); err != nil {
+		if _, err := winpolicy.Apply(home); err != nil {
 			fmt.Fprintln(os.Stderr, "error:", err)
 			return 1
 		}
-		after, err := winpolicy.ReadMinimize()
-		if err != nil || !after.ValueExists || after.Value != winpolicy.AllowSimultaneous {
-			fmt.Fprintf(os.Stderr, "error: read-back shows %s (%v)\n", after.Describe(), err)
-			return 1
-		}
-		fmt.Println("  set to:", after.Describe(), "(verified by reading it back)")
+		fmt.Println("  the original value is recorded in", home+`\`+winpolicy.ChangesFile)
+		fmt.Println("  set to: 0 = allow simultaneous connections (verified by reading it back)")
 		fmt.Println("Windows should now keep WiFi connected alongside the phone tether. Undo with: splitlink setup --undo")
 		return 0
 

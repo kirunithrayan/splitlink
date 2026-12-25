@@ -62,7 +62,11 @@ through any connected network, and switches it live at any time. Go (module
    tray, changing the default and back, notifications, Quit. With WiFi really
    disconnected for 9 s, an app that kept trying was refused every time and came
    back by itself. Not tested: starting with Windows after a reboot (Phase 7).
-7. Installer. Test install, reboot, crash recovery and uninstall.
+7. Installer. IN PROGRESS. Built and tested (2026-12-25, both networks): install,
+   update, uninstall with and without the rules, setup's windows, and a killed
+   service and redirector. Still to do: a real installation and a restart
+   (`bin\data\phase7`: `before.ps1`, then restart, then `after.ps1`). Never
+   tested: the WebView2 download from Microsoft, and removing the driver.
 
 Do not start the UI until Phase 3 is proven to work.
 
@@ -71,7 +75,8 @@ Do not start the UI until Phase 3 is proven to work.
 - Library packages hold no UI or command-line code, so the service can import
   them.
 - Build: `npm ci --ignore-scripts` once in `ui`, then `go run ./tools/build`
-  (both programs, with icon and version from `internal/brand`). It downloads no
+  (both programs, `uninstall.exe`, `licences.txt` and `SplitLink-Setup.exe`, with
+  icon and version from `internal/brand`). It downloads no
   build program: esbuild and winres are Go libraries. `-preview 8931` serves the
   window with made-up data (`?scene=empty|off|drop|problem|missing|stopped|silent`,
   `&theme=dark`). Data lives in `bin\data` (or `SPLITLINK_HOME`).
@@ -171,7 +176,22 @@ Do not start the UI until Phase 3 is proven to work.
 - Networks are pinged (1.1.1.1) only while the window is looked at.
 - A temporary route is never saved: it ends 5 s after the app closes, or when
   routing stops.
-- Phase 7's uninstaller must also remove, per user: the Run entry `SplitLink`;
-  `HKCU\Software\Classes\AppUserModelId\SplitLink` and the `CLSID` keys whose
-  `LocalServer32` is splitlink-app.exe; `HKCU\Software\SplitLink`; the
-  Notifications\Settings entry; `%APPDATA%\SplitLink`, `%LOCALAPPDATA%\SplitLink`.
+- Setup (`cmd/splitlink-setup`, `internal/setup`) is our own Go program with
+  Windows' task dialogs, so no installer tool is needed. The same source without
+  the tag `payload` is the uninstaller. `--quiet`, `--instance NAME`,
+  `--keep-both` (setup), `--delete-rules` (uninstaller). Its .syso asks for
+  administrator rights, so keep tests out of `cmd/splitlink-setup`: a test program
+  there could not start.
+- Setup never includes or downloads ProxiFyre or its driver (the driver's licence
+  gives no right to pass it on): it opens the makers' pages and waits. WebView2 is
+  only downloaded after a yes, and only run if Microsoft signed it.
+- What the app leaves per user is removed by `internal/setup/user_windows.go`, with
+  that user's rights. If the app or Wails starts to write somewhere new, add it
+  there and to `mine` in `TestAdminSetup`.
+- `TestAdminSetup` runs `bin\SplitLink-Setup.exe`: build first. Start it through
+  `explorer.exe`, or the app writes to the Claude app's private AppData, which it
+  notices and skips.
+- `go run ./tools/build -preview-setup` shows setup's windows without doing
+  anything. A build with `-tags payload,uitest` treats the programs named in the
+  file `SPLITLINK_UITEST_MISSING` as missing. Windows' accessibility tree leaves
+  out the title of some of these windows: follow them by order, not by text.

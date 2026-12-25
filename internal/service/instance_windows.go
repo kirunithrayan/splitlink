@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -291,20 +290,9 @@ func secureDir(path, dacl string) error {
 	if !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
 		return fmt.Errorf("creating %s: %w", path, err)
 	}
-	attr, err := windows.GetFileAttributes(p)
-	if err != nil {
+	if ok, err := ours(path); err != nil {
 		return err
-	}
-	have, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
-	if err != nil {
-		return err
-	}
-	owner, _, err := have.Owner()
-	if err != nil {
-		return err
-	}
-	trusted := owner.IsWellKnown(windows.WinBuiltinAdministratorsSid) || owner.IsWellKnown(windows.WinLocalSystemSid)
-	if attr&windows.FILE_ATTRIBUTE_DIRECTORY == 0 || attr&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || !trusted {
+	} else if !ok {
 		return fmt.Errorf("%s is there already, and SplitLink did not make it. Look at what it is, move it away and try again", path)
 	}
 	list, _, err := sd.DACL()
@@ -313,6 +301,28 @@ func secureDir(path, dacl string) error {
 	}
 	return windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
 		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, list, nil)
+}
+
+// ours reports whether a path is a real folder that administrators own.
+func ours(path string) (bool, error) {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return false, err
+	}
+	attr, err := windows.GetFileAttributes(p)
+	if err != nil {
+		return false, err
+	}
+	have, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return false, err
+	}
+	owner, _, err := have.Owner()
+	if err != nil {
+		return false, err
+	}
+	trusted := owner.IsWellKnown(windows.WinBuiltinAdministratorsSid) || owner.IsWellKnown(windows.WinLocalSystemSid)
+	return trusted && attr&windows.FILE_ATTRIBUTE_DIRECTORY != 0 && attr&windows.FILE_ATTRIBUTE_REPARSE_POINT == 0, nil
 }
 
 func (i Instance) makeFolders(user string) error {
@@ -336,13 +346,36 @@ func (i Instance) makeFolders(user string) error {
 // Setup is what Install needs to know.
 type Setup struct {
 	User string // SID of the account that may use the service
-	// From is the program to install, Rules the rules to start with if the
-	// service has none ("" for none).
-	From, Rules string
+	// Files are the program's files. Without splitlink.exe among them, the
+	// one that is there is used.
+	Files []File
+	// Rules are the rules to start with if the service has none ("" for
+	// none).
+	Rules string
 	// Changes is the record of system-wide settings SplitLink changed
 	// before ("" or missing for none); undoing them needs it.
 	Changes string
-	Logf    func(format string, args ...any)
+	// KeepBoth also lets Windows keep several networks connected, like
+	// `splitlink setup`. Uninstalling undoes it.
+	KeepBoth bool
+	Logf     func(format string, args ...any)
+}
+
+// File is one of the program's files.
+type File struct {
+	Name string
+	Data []byte
+}
+
+// Self is the running program as a file to install, or nothing if it is
+// the installed one.
+func (i Instance) Self() ([]File, error) {
+	exe, err := os.Executable()
+	if err != nil || strings.EqualFold(exe, i.Exe()) {
+		return nil, err
+	}
+	b, err := os.ReadFile(exe)
+	return []File{{filepath.Base(i.Exe()), b}}, err
 }
 
 // Install copies the program and creates and starts the service. If it is
@@ -371,11 +404,16 @@ func (i Instance) Install(s Setup) error {
 	if err := i.makeFolders(s.User); err != nil {
 		return err
 	}
-	if !strings.EqualFold(s.From, i.Exe()) {
-		if err := copyFile(s.From, i.Exe()); err != nil {
+	for _, f := range s.Files {
+		if f.Name != filepath.Base(f.Name) {
+			return fmt.Errorf("%q is not a file name", f.Name)
+		}
+		if err := replaceFile(filepath.Join(i.ProgramDir(), f.Name), f.Data); err != nil {
 			return err
 		}
-		s.Logf("Copied the program to %s", i.Exe())
+	}
+	if len(s.Files) > 0 {
+		s.Logf("Copied the program to %s", i.ProgramDir())
 	}
 	if _, err := os.Stat(i.RulesFile()); os.IsNotExist(err) && s.Rules != "" {
 		if _, err := os.Stat(s.Rules); err == nil {
@@ -391,6 +429,13 @@ func (i Instance) Install(s Setup) error {
 			if err := copyFile(s.Changes, changes); err != nil {
 				return err
 			}
+		}
+	}
+	if s.KeepBoth {
+		if changed, err := winpolicy.Apply(i.DataDir()); err != nil {
+			return err
+		} else if changed {
+			s.Logf("Windows keeps several networks connected at once now.")
 		}
 	}
 	args := []string{"service", "run", "--user", s.User}
@@ -426,17 +471,21 @@ func (i Instance) Install(s Setup) error {
 }
 
 func copyFile(from, to string) error {
-	in, err := os.Open(from)
+	b, err := os.ReadFile(from)
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	return replaceFile(to, b)
+}
+
+// replaceFile writes a file, whole or not at all.
+func replaceFile(to string, data []byte) error {
 	tmp := to + ".new"
 	out, err := os.Create(tmp)
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(out, in)
+	_, err = out.Write(data)
 	err = errors.Join(err, out.Sync(), out.Close())
 	for try := 0; err == nil; try++ {
 		if err = os.Rename(tmp, to); err == nil {
@@ -448,7 +497,7 @@ func copyFile(from, to string) error {
 		}
 	}
 	os.Remove(tmp)
-	return fmt.Errorf("copying %s to %s: %w", from, to, err)
+	return fmt.Errorf("writing %s: %w", to, err)
 }
 
 func waitFor(s *mgr.Service, want svc.State, d time.Duration) error {
@@ -546,13 +595,19 @@ func (i Instance) Uninstall(rulesToo bool, logf func(format string, args ...any)
 	if err != nil {
 		return err
 	}
-	if err := i.Recover(logf); err != nil {
-		return fmt.Errorf("putting your settings back failed, so nothing was removed: %w", err)
+	data, err := ours(i.DataDir())
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
-	if now, done, err := winpolicy.Undo(i.DataDir()); err != nil {
-		return fmt.Errorf("undoing what `setup` changed failed, so nothing was removed: %w", err)
-	} else if done {
-		logf("Undid what `splitlink setup` changed. Windows' policy for several connections is %s.", now.Describe())
+	if data { // a folder someone else made there is left alone
+		if err := i.Recover(logf); err != nil {
+			return fmt.Errorf("putting your settings back failed, so nothing was removed: %w", err)
+		}
+		if now, done, err := winpolicy.Undo(i.DataDir()); err != nil {
+			return fmt.Errorf("undoing what `setup` changed failed, so nothing was removed: %w", err)
+		} else if done {
+			logf("Undid what `splitlink setup` changed. Windows' policy for several connections is %s.", now.Describe())
+		}
 	}
 	if err := i.deleteService(m); err != nil {
 		return err
@@ -569,12 +624,16 @@ func (i Instance) Uninstall(rulesToo bool, logf func(format string, args ...any)
 		}
 		errs = append(errs, err)
 	}
-	remove(i.StateDir())
-	remove(filepath.Dir(i.LogFile()))
-	if rulesToo {
+	if data && rulesToo {
 		remove(i.DataDir())
-	} else {
-		logf("Your rules are still in %s", i.RulesFile())
+	} else if data {
+		remove(i.StateDir())
+		remove(filepath.Dir(i.LogFile()))
+		if _, err := os.Stat(i.RulesFile()); err == nil {
+			logf("Your rules are still in %s", i.RulesFile())
+		} else {
+			remove(i.DataDir())
+		}
 	}
 	if self, _ := os.Executable(); strings.EqualFold(self, i.Exe()) {
 		logf("Delete %s yourself: this program cannot delete itself while it runs.", i.ProgramDir())

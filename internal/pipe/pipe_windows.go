@@ -196,14 +196,15 @@ func Call(ctx context.Context, name string, server uint32, line []byte, maxLine 
 		if err == nil {
 			break
 		}
-		// Between two clients there may be no free instance for a moment.
+		// Between two clients there may be no free instance for a moment,
+		// and that moment is long on a busy PC.
 		busy := errors.Is(err, windows.ERROR_PIPE_BUSY)
 		switch {
 		case errors.Is(err, windows.ERROR_ACCESS_DENIED):
 			return nil, ErrDenied
 		case !busy && !errors.Is(err, windows.ERROR_FILE_NOT_FOUND):
 			return nil, err
-		case ctx.Err() != nil || time.Now().After(end) || !busy && time.Until(end) < 4500*time.Millisecond:
+		case ctx.Err() != nil || time.Now().After(end) || !busy && time.Until(end) < 3*time.Second:
 			return nil, ErrNotRunning
 		}
 		time.Sleep(20 * time.Millisecond)

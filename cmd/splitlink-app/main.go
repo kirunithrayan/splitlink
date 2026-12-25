@@ -3,7 +3,7 @@
 // Command splitlink-app is SplitLink's window and tray icon. It runs as a
 // normal user, and everything it changes goes through the service, which
 // keeps routing when this program ends. Start it with --tray to show only
-// the tray icon.
+// the tray icon, and with --quit to end the one that is open.
 package main
 
 import (
@@ -23,7 +23,11 @@ import (
 	"splitlink/ui"
 )
 
-const onlyTray = "--tray"
+const (
+	onlyTray = "--tray"
+	quit     = "--quit" // setup ends the open app with this
+	instance = "--instance"
+)
 
 // Only test builds change these, see uitest.go.
 var (
@@ -33,7 +37,11 @@ var (
 
 func main() {
 	inst := service.Main
-	if name := os.Getenv("SPLITLINK_INSTANCE"); name != "" { // tests have their own
+	name := os.Getenv("SPLITLINK_INSTANCE") // tests have their own
+	if at := slices.Index(os.Args, instance); at > 0 && at+1 < len(os.Args) {
+		name = os.Args[at+1]
+	}
+	if name != "" {
 		var err error
 		if inst, err = service.NewInstance(name); err != nil {
 			stop(err.Error())
@@ -71,12 +79,18 @@ func main() {
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: "splitlink.app." + inst.Name,
 			OnSecondInstanceLaunch: func(d application.SecondInstanceData) {
-				if !slices.Contains(d.Args, onlyTray) {
+				switch {
+				case slices.Contains(d.Args, quit):
+					go u.quit()
+				case !slices.Contains(d.Args, onlyTray):
 					u.show()
 				}
 			},
 		},
 	})
+	if slices.Contains(os.Args, quit) {
+		return // none was open
+	}
 	u.open(slices.Contains(os.Args[1:], onlyTray))
 	if err := u.app.Run(); err != nil {
 		stop(err.Error())

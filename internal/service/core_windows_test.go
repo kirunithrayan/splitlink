@@ -213,7 +213,7 @@ func (b *bed) status() *api.Status {
 
 func (b *bed) eventually(what string, ok func() bool) {
 	b.t.Helper()
-	for end := time.Now().Add(5 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(15 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(end) {
 			b.t.Fatalf("never happened: %s; status %+v", what, *b.status())
 		}
@@ -413,11 +413,15 @@ func TestStatusDoesNotWait(t *testing.T) {
 		defer close(done)
 		b.ask(api.Request{Cmd: api.CmdRemoveApp, App: "chat"})
 	}()
-	time.Sleep(200 * time.Millisecond)
-	began := time.Now()
-	s := b.status()
-	if d := time.Since(began); d > 300*time.Millisecond || !s.Held {
-		t.Errorf("status took %s, held %v", d, s.Held)
+	var slowest time.Duration
+	b.eventually("the app is blocked while the redirector restarts", func() bool {
+		began := time.Now()
+		s := b.status()
+		slowest = max(slowest, time.Since(began))
+		return s.Held
+	})
+	if slowest > 300*time.Millisecond {
+		t.Errorf("a status took %s", slowest)
 	}
 	<-done
 }

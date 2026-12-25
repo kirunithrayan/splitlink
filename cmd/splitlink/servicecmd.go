@@ -17,6 +17,7 @@ import (
 	"splitlink/internal/pipe"
 	"splitlink/internal/redirect"
 	"splitlink/internal/service"
+	"splitlink/internal/setup"
 	"splitlink/internal/winpolicy"
 )
 
@@ -61,12 +62,12 @@ func cmdService(args []string) int {
 		if err != nil {
 			return failed(err)
 		}
-		exe, err := os.Executable()
+		files, err := i.Self()
 		if err != nil {
 			return failed(err)
 		}
 		say("Installing the SplitLink service for %s. Only this Windows account can control it.", who)
-		s := service.Setup{User: sid, From: exe, Logf: say,
+		s := service.Setup{User: sid, Files: files, Logf: say,
 			Rules:   filepath.Join(homeDir(), "config.json"),
 			Changes: filepath.Join(homeDir(), winpolicy.ChangesFile)}
 		if err := i.Install(s); err != nil {
@@ -78,6 +79,10 @@ func cmdService(args []string) int {
 	case "uninstall":
 		if !needAdmin("Removing the service") {
 			return 1
+		}
+		remover := filepath.Join(i.ProgramDir(), setup.Remover)
+		if _, err := os.Stat(remover); err == nil {
+			return failed(fmt.Errorf("SplitLink was installed with its setup. Remove it in Windows' Settings under Apps, Installed apps, or run: & \"%s\"", remover))
 		}
 		if err := i.Uninstall(*deleteRules, say); err != nil {
 			return failed(err)

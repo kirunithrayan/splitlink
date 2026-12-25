@@ -31,7 +31,7 @@ const state = (): State => {
   if (["missing", "stopped", "silent"].includes(scene)) return { service: scene as State["service"], error: "the pipe is busy", live: {}, traffic: {} };
   return {
     service: "running",
-    status: { version: "0.6.0", pid: 1, since: "", paused, problem: scene === "problem" ? "the redirector did not start: its driver is missing" : undefined,
+    status: { version: "0.7.0", pid: 1, since: "", paused, problem: scene === "problem" ? "the redirector did not start: its driver is missing" : undefined,
       rulesFile: "", default: { chosen: "Phone", ipv4: "Phone" }, networks: nets,
       apps: apps.map((a) => ({ ...a, routeName: nets.find((n) => n.guid === a.route)?.name ?? a.route })) },
     live: Object.fromEntries(nets.filter((n) => n.connected).map((n, i) => [n.guid, { guid: n.guid, down: wobble([12e6, 48e6][i]), up: wobble(9e5), ping: wobble([61, 18][i]), loss: [7, 0][i], pings: 30 }])),

@@ -5,6 +5,7 @@ package winpolicy
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"golang.org/x/sys/windows/registry"
 )
@@ -71,6 +72,36 @@ func RestoreMinimize(o MinimizeState) error {
 		}
 	}
 	return nil
+}
+
+// Apply lets several connections stay up. The first time it records in home
+// what was there before. Needs administrator rights.
+func Apply(home string) (changed bool, err error) {
+	rec, err := LoadChanges(home)
+	if err != nil {
+		return false, err
+	}
+	cur, err := ReadMinimize()
+	if err != nil {
+		return false, err
+	}
+	if cur.ValueExists && cur.Value == AllowSimultaneous {
+		return false, nil
+	}
+	if rec.WCMMinimizeConnections == nil {
+		rec.WCMMinimizeConnections = &Record{Original: cur, SavedAt: time.Now()}
+		if err := rec.Save(home); err != nil {
+			return false, fmt.Errorf("could not record the original value, so nothing was changed: %w", err)
+		}
+	}
+	if err := SetMinimize(AllowSimultaneous); err != nil {
+		return false, err
+	}
+	after, err := ReadMinimize()
+	if err == nil && (!after.ValueExists || after.Value != AllowSimultaneous) {
+		err = fmt.Errorf("the Windows policy is still %s", after.Describe())
+	}
+	return true, err
 }
 
 // Undo puts back what the record in home holds and removes the record. done

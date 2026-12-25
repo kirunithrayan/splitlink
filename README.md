@@ -8,13 +8,11 @@ them while they're running.
 I'm building it because I wanted to use both connections at once and decide for
 myself which app gets which.
 
-**It isn't finished yet.** It has a window and a tray icon now, and it moves
-normal apps that know nothing about proxies. There's no installer, so you have to
-build it yourself.
+It has a window, a tray icon and a proper installer, and it moves normal apps
+that know nothing about proxies. There's no ready-made download yet, so you build
+the setup file yourself. It's two commands.
 
-## Where it's at
-
-Working:
+## What it does
 
 - shows your networks, with ping and packet loss for each one
 - changes which network Windows uses by default, and puts your settings back
@@ -29,10 +27,7 @@ Working:
   it's running
 - copies your rules to another PC
 - refuses games it recognises as having anti-cheat, and lets you protect others
-
-Still to come:
-
-- an installer
+- installs from one file, and takes everything back out when you remove it
 
 I tried it on a Discord call. The call stayed connected when I switched networks
 twice, and Discord was back within about three seconds each time. My own voice
@@ -56,24 +51,28 @@ cd splitlink\ui
 npm ci --ignore-scripts
 cd ..
 go run ./tools/build
-.\bin\splitlink.exe diag --probe
+.\bin\SplitLink-Setup.exe
 ```
 
-That makes two programs in `bin`: `splitlink-app.exe` is the window, and
-`splitlink.exe` is the service and the commands. Keep them together. The last
-command just looks at your networks. It doesn't change anything.
+The last line starts the setup. You can copy that one file to another PC too. It
+isn't signed, so Windows may warn you about it there. Click **More info**, then
+**Run anyway**, if you trust where you got it.
 
-Windows sometimes drops WiFi when you plug a phone in. If that happens to you,
-run this once as administrator. It tells Windows to keep both, and it writes
-down the old setting so you can undo it later.
+Setup asks for permission once, because it adds a Windows service. It puts
+SplitLink in `C:\Program Files\SplitLink`, in the Start menu and in Windows' list
+of installed apps. After that it works without administrator rights, but only from
+the Windows account that was signed in when you installed it.
 
-```powershell
-.\bin\splitlink.exe setup
-```
+Windows usually drops WiFi when you plug in a cable or a phone. Leave the box
+ticked and setup tells Windows to keep both. Removing SplitLink puts that setting
+back.
 
-To move normal apps you also need two free programs from the same author. I
-don't include them, so get them from their own pages and install them in this
-order:
+If the PC doesn't have WebView2, the part of Windows that draws the window, setup
+offers to download it from Microsoft. Windows 11 normally has it.
+
+To move normal apps you also need two free programs from the same author. I'm not
+allowed to include the driver, so setup asks if you want them, opens their pages
+and waits until they're there. Install them in this order:
 
 1. [Windows Packet Filter](https://github.com/wiresock/ndisapi/releases/tag/v3.6.2),
    a network driver: `Windows.Packet.Filter.3.6.2.1.x64.msi`
@@ -84,18 +83,8 @@ Those are the versions I tested. The driver is free for personal use. Its
 installer also adds the author's certificate to Windows' trusted publishers, and
 uninstalling it doesn't take that out again.
 
-Now open `bin\splitlink-app.exe` and click **Install service**. Windows asks for
-permission once. If you'd rather type it, run this in a terminal opened **as
-administrator**:
-
-```powershell
-.\bin\splitlink.exe service install
-```
-
-Either way it copies `splitlink.exe` to `C:\Program Files\SplitLink` and starts it.
-You only need administrator rights for this part. After that it works without
-them, but only from the Windows account that was signed in when you installed it.
-If you build a newer version later, run the command again to update it.
+To update, build again and run the new setup. It keeps your rules. For the few
+seconds that takes, your apps use the default network.
 
 ## The app
 
@@ -128,7 +117,9 @@ While you're looking at the window, it pings 1.1.1.1 through each network to mea
 the ping and packet loss. It stops when you close or minimise it.
 
 Everything below can be done in the app too. The commands are there if you prefer
-typing.
+typing. They work from the folder you built in. If you only have the installed
+copy, use `& "C:\Program Files\SplitLink\splitlink.exe"` instead of
+`.\bin\splitlink.exe`.
 
 ## Picking a network for an app
 
@@ -243,7 +234,7 @@ and it cleans up first.
 
 ## Without the service
 
-You don't have to install it. Open a terminal as administrator, run this and
+You don't have to install anything. Open a terminal as administrator, run this and
 leave it open:
 
 ```powershell
@@ -252,6 +243,10 @@ leave it open:
 
 You can type `switch Curl Ethernet` straight into that window. Your rules are
 then in `bin\data\config.json`, and `default set` lasts until you press Ctrl+C.
+
+If Windows drops WiFi when you plug a phone in, run `.\bin\splitlink.exe setup`
+once as administrator. It writes down the old setting, and `setup --undo` puts it
+back.
 
 Don't want the driver either? Leave out `--redirect` and you don't need
 administrator rights, but then you have to point the app's own SOCKS5 setting at
@@ -325,10 +320,15 @@ and leaves it there.
 **I can't find the window.** Look for the icon next to the clock, or behind the
 **^** arrow. Starting the app again also brings the window back.
 
-**The app says the service isn't installed.** Click **Install service**.
+**Setup stops with an error.** It undoes what it had done. Click the arrow in its
+window to see how far it got. If it says a folder is there already, look at what's
+in it, move it away and try again.
+
+**The app says the service isn't installed.** Click **Install service**, or run
+setup again.
 
 **It only shows one network.** Connect the second one. If WiFi disappears when
-you plug your phone in, run `setup` as administrator.
+you plug your phone in, run setup again with the box ticked.
 
 **An app has no internet.** Run `status`. It says if a network is down, if
 ProxiFyre isn't running or if there's a mistake in your rules file. `log` has
@@ -340,33 +340,31 @@ it won't stay up, the reason is in `C:\ProgramData\SplitLink\logs\service.log`.
 **Your internet is acting up and the service is gone.** Run `restore` as
 administrator.
 
-**Windows won't open `splitlink.exe`.** It might be Smart App Control, which
-can block programs you built yourself because they aren't signed.
+**Windows won't open the setup or `splitlink.exe`.** It might be Smart App Control,
+which can block programs that aren't signed. Windows has no way to allow just one
+of them.
 
 **`check` prints a NETWORK line.** That's a limit of the network. It happens
 without SplitLink too.
 
 ## Removing it
 
-If you turned on "Start with Windows", turn it off in the app's settings first.
-Then quit the app and run this as administrator:
+Open Windows Settings, go to **Apps > Installed apps**, find SplitLink and choose
+**Uninstall**. It closes the app, stops the service, puts your network settings
+back the way they were and removes everything setup added. If it can't put your
+settings back, it says so and removes nothing.
 
-```powershell
-.\bin\splitlink.exe service uninstall --delete-rules
-```
+It keeps your rules for next time unless you tick **Delete my rules and settings
+too**. Then it asks whether ProxiFyre and the driver should go as well. Other
+programs may use them, so keep them if you're not sure. The uninstaller itself is
+deleted the next time Windows restarts, because a program can't delete itself while
+it's running.
 
-That stops the service, puts your network settings back, undoes `setup` and
-removes everything it installed. Leave out `--delete-rules` if you want to keep
-your rules for later. Then delete the folder you built it in, and the app's own
-settings in `%APPDATA%\SplitLink` and `%LOCALAPPDATA%\SplitLink`. A few small
-registry entries for its notifications stay behind. The installer will take care of
-those.
+If more than one Windows account used the app, each of the others keeps its own
+small settings folder in `%APPDATA%\SplitLink` and `%LOCALAPPDATA%\SplitLink`.
 
-If you never installed the service, close the engine window and run `setup
---undo` instead.
-
-If you installed ProxiFyre and Windows Packet Filter, remove them in Windows
-Settings under **Apps > Installed apps**, ProxiFyre first.
+If you only used `engine`, close its window, run `setup --undo` if you had run
+`setup`, and delete the folder you built it in.
 
 ## Working on the code
 
@@ -377,7 +375,8 @@ go test ./...
 
 To work on how the window looks, run `go run ./tools/build -preview 8931` and open
 `http://localhost:8931`. It uses made-up apps and networks, so nothing on your PC
-changes. The app itself never opens a port like that.
+changes. The app itself never opens a port like that. `go run ./tools/build
+-preview-setup` shows the setup's windows without installing anything.
 
 The first test command is quick and works offline. The second one uses every network
 you're connected to and downloads a few MB on each. The tests that change real

@@ -16,6 +16,7 @@ import (
 	"splitlink/internal/appinfo"
 	"splitlink/internal/desktop"
 	"splitlink/internal/protect"
+	"splitlink/internal/service"
 )
 
 // What the window may call. ui/src/bridge.ts is the other side.
@@ -126,7 +127,11 @@ func (u *UI) SetSettings(s Settings) (Settings, error) {
 		return u.Settings(), err
 	} else if on != s.StartWithWindows {
 		if s.StartWithWindows {
-			err = u.app.Autostart.EnableWithOptions(application.AutostartOptions{Identifier: u.inst.Name, Arguments: []string{onlyTray}})
+			args := []string{onlyTray}
+			if u.inst != service.Main {
+				args = append(args, instance, u.inst.Name)
+			}
+			err = u.app.Autostart.EnableWithOptions(application.AutostartOptions{Identifier: u.inst.Name, Arguments: args})
 		} else {
 			err = u.app.Autostart.Disable()
 		}
