@@ -198,25 +198,35 @@ func TestLiveSwitchDownload(t *testing.T) {
 	bg := m.background(time.Second) // before the download starts
 	d := &downloader{}
 	const rate = 1_500_000
+	before, start := m.read(), time.Now()
 	go d.run(ctx, ViaProxy(port), rate)
 
+	// phase proves that the download uses n. It counts from before and
+	// start, when its connection was not open yet: up to 2 MB were seen
+	// waiting in this PC's memory, which the adapter counts long before the
+	// app reads them.
 	phase := func(n Network) {
 		t.Helper()
 		if s, _ := e.App("downloader"); s.TCP != 1 {
 			t.Fatalf("the downloader has %d sessions on %s, want exactly its new one", s.TCP, n.Name)
 		}
-		time.Sleep(700 * time.Millisecond) // let buffers reach a steady state
+		had := d.bytes.Load()
+		time.Sleep(700 * time.Millisecond) // what was still on its way on the other network
+		for g, c := range m.read() {
+			if g != n.GUID {
+				before[g] = c
+			}
+		}
 		var v verdict
 		var lines []string
 		var got int64
 		for try := 0; try < 3; try++ {
-			before, start, had := m.read(), time.Now(), d.bytes.Load()
-			// 2 MB, or whatever a slow network manages in 10 s.
+			// 2 MB more, or whatever a slow network manages in 10 s.
+			asked, more := time.Now(), got
 			waitLive(t, "the download on "+n.Name, 30*time.Second, func() bool {
-				g := d.bytes.Load() - had
-				return g >= 2_000_000 || time.Since(start) > 10*time.Second && g >= 100_000
+				got = d.bytes.Load() - had
+				return got-more >= 2_000_000 || time.Since(asked) > 10*time.Second && got-more >= 100_000
 			})
-			got = d.bytes.Load() - had
 			if v, lines = m.judge(n.GUID, m.span(before, start), bg, got, inBytes); v != busy {
 				break
 			}
@@ -233,6 +243,7 @@ func TestLiveSwitchDownload(t *testing.T) {
 	phase(a)
 	for _, n := range []Network{b, a} {
 		conns := d.conns.Load()
+		before, start = m.read(), time.Now()
 		r := mustSwitch(t, e, "downloader", n)
 		if r.TCP < 1 {
 			t.Fatalf("the switch to %s closed no session, the download was not running", n.Name)
