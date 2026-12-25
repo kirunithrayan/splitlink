@@ -232,7 +232,9 @@ func (c *Core) look() {
 		c.startRouting()
 		cfg = c.rules()
 	}
-	c.holdDefault(cfg)
+	if c.ctx.Err() == nil { // starting takes seconds, and the service may have to stop meanwhile
+		c.holdDefault(cfg)
+	}
 }
 
 // noteNetworks reports networks that dropped or returned, also those no

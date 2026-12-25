@@ -56,17 +56,21 @@ through any connected network, and switches it live at any time. Go (module
    2026-12-23, so leave them out of the UI, tray and hotkeys too.
 5. Windows service and named pipe, tested without the UI. DONE (2026-12-23):
    `splitlink service install|uninstall|start|stop|status`, `switch`, `start`,
-   `stop`, `default set|clear`, `log`. Not tested: a reboot (Phase 7).
+   `stop`, `default set|clear`, `log`.
 6. Desktop app and tray. DONE (2026-12-25), checked in the real window with both
    networks: every screen, moving apps by dragging, from the list and from the
    tray, changing the default and back, notifications, Quit. With WiFi really
    disconnected for 9 s, an app that kept trying was refused every time and came
-   back by itself. Not tested: starting with Windows after a reboot (Phase 7).
-7. Installer. IN PROGRESS. Built and tested (2026-12-25, both networks): install,
-   update, uninstall with and without the rules, setup's windows, and a killed
-   service and redirector, then a real installation and a real update. Still to do:
-   a restart (`bin\data\phase7`: `ready.ps1`, then restart, then `after.ps1`).
-   Never tested: the WebView2 download from Microsoft, and removing the driver.
+   back by itself.
+7. Installer. DONE (2026-12-25), tested with both networks: install, update,
+   uninstall with and without the rules, setup's windows, and a killed service and
+   redirector. Then for real: an installation, two updates, two restarts and a Shut
+   down with Fast Startup (which keeps the service running). Test programs that
+   Windows starts by itself never used a wrong network; SplitLink was ready 7 and
+   8 s before the first of them. Not seen yet: a restart after which the log does
+   not say "cleaned up the redirector" (`redirect.stop`, fixed after the last
+   restart). Never tested: the WebView2 download from Microsoft, removing the
+   driver, sleep, and the phone coming back after a Fast Startup.
 
 Do not start the UI until Phase 3 is proven to work.
 
@@ -172,8 +176,8 @@ Do not start the UI until Phase 3 is proven to work.
 - Start-up order matters: put back what a crash left, then the firewall block,
   then the pipe, then routing. A status must never wait for a redirector
   restart (`TestStatusDoesNotWait`).
-- When Windows shuts down it refuses to stop other services (error 1115) and
-  PowerShell's WMI query fails, but the restore needs both. So the service does
+- When Windows shuts down it refuses to stop other services or to say whether they
+  run (error 1115), and PowerShell's WMI query fails, but the restore needs both. So the service does
   without them then: `service.ErrShutdown`, `Manager.RestoreAtShutdown`, and
   `redirect.stop` leaves ProxiFyre to Windows. Otherwise every restart counts as
   a crash, and putting things back costs 2 s before the firewall block at the next

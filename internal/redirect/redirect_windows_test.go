@@ -55,7 +55,8 @@ type fakeService struct {
 	starts   int
 	onStart  func()
 	pid      uint32
-	shutdown bool // Windows shuts down and refuses to stop services
+	shutdown bool // Windows shuts down: no orders,
+	mute     bool // and no answers either, as measured
 }
 
 func (f *fakeService) Start() error {
@@ -81,6 +82,9 @@ func (f *fakeService) Stop() error {
 func (f *fakeService) State() (svc.State, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.mute {
+		return 0, windows.ERROR_SHUTDOWN_IN_PROGRESS
+	}
 	return f.state, nil
 }
 func (f *fakeService) PID() uint32  { f.mu.Lock(); defer f.mu.Unlock(); return f.pid }
@@ -138,9 +142,16 @@ func TestStartAndCloseRestore(t *testing.T) {
 	}
 }
 
-// Windows ends ProxiFyre itself when it shuts down, and stops no service on
-// request any more. That must not count as a crash at the next start.
+// Windows ends ProxiFyre itself when it shuts down, and services can neither
+// be stopped nor asked about any more. That must not count as a crash at the next
+// start.
 func TestCloseWhileWindowsShutsDown(t *testing.T) {
+	for _, mute := range []bool{true, false} {
+		closeAtShutdown(t, mute)
+	}
+}
+
+func closeAtShutdown(t *testing.T, mute bool) {
 	dir := t.TempDir()
 	cfg, state := filepath.Join(dir, "app-config.json"), filepath.Join(dir, "state")
 	os.WriteFile(cfg, []byte("theirs"), 0o644)
@@ -152,7 +163,7 @@ func TestCloseWhileWindowsShutsDown(t *testing.T) {
 	if err := r.Start(context.Background(), []byte("ours")); err != nil {
 		t.Fatal(err)
 	}
-	f.shutdown = true
+	f.shutdown, f.mute = true, mute
 	begin := time.Now()
 	if err := r.Close(); err != nil {
 		t.Fatal(err)

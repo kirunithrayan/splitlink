@@ -375,6 +375,19 @@ func TestShutdown(t *testing.T) {
 	}
 }
 
+// A service that has to stop while it starts leaves the network alone.
+func TestStopWhileStarting(t *testing.T) {
+	t.Parallel()
+	b := newBed(t, strings.Replace(oneApp, "{", `{"defaultNetwork": "A", `, 1))
+	b.redir.slowStart = 500 * time.Millisecond
+	b.start()
+	b.eventually("routing starts", func() bool { return b.status().Held })
+	b.stop()
+	if got := b.nets.took(); got != "closed" {
+		t.Errorf("did %q", got)
+	}
+}
+
 func TestStopAndStartRouting(t *testing.T) {
 	t.Parallel()
 	b := newBed(t, strings.Replace(oneApp, `{"apps"`, `{"defaultNetwork": "B", "apps"`, 1))

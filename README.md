@@ -322,9 +322,11 @@ put on WiFi go along, even if it's your phone's hotspot.
 doesn't, your managed apps are blocked while the VPN is on, except those you
 allowed to use the default network, and SplitLink says so.
 
-**Right after you sign in, an app can be faster than SplitLink.** The service
-starts with Windows, but an app that opens before it's ready can begin on the
-default network. I haven't tested that part properly yet.
+**Right after a restart, an app could be faster than SplitLink.** The service starts
+with Windows. In two restarts here it was ready at least seven seconds before the
+first app that starts by itself, and nothing slipped past it. On another PC that
+could be closer. After **Shut down** there's no race if Fast Startup is on, as it
+usually is: SplitLink is still running when you turn the PC back on.
 
 **DNS usually uses your default network.** Most apps ask Windows to look names
 up, and Windows sends that through the default one. The connection itself still

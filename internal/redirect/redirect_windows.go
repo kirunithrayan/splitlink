@@ -385,22 +385,20 @@ func (r *Redirector) stop() error {
 	deadline := time.Now().Add(30 * time.Second)
 	for asked := false; ; {
 		st, err := r.svc.State()
-		if err != nil {
-			return err
-		}
-		if st == svc.Stopped {
+		if err == nil && st == svc.Stopped {
 			return nil
 		}
-		if !asked && st == svc.Running {
-			switch err := r.svc.Stop(); {
-			case errors.Is(err, windows.ERROR_SHUTDOWN_IN_PROGRESS):
-				// Windows takes no more orders and ends it by itself. It is
-				// done with its configuration, which it reads only at start.
-				return nil
-			case err != nil && !errors.Is(err, windows.ERROR_SERVICE_NOT_ACTIVE):
-				return fmt.Errorf("stopping %s: %w", ServiceName, err)
-			}
-			asked = true
+		if err == nil && !asked && st == svc.Running {
+			asked, err = true, r.svc.Stop()
+		}
+		switch {
+		case errors.Is(err, windows.ERROR_SHUTDOWN_IN_PROGRESS):
+			// Windows shuts down: it does not even say any more whether a
+			// service runs, and ends it by itself. ProxiFyre is done with its
+			// configuration, which it reads only at start.
+			return nil
+		case err != nil && !errors.Is(err, windows.ERROR_SERVICE_NOT_ACTIVE):
+			return fmt.Errorf("stopping %s: %w", ServiceName, err)
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("%s did not stop within 30 s", ServiceName)
