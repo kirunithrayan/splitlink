@@ -74,6 +74,13 @@ through any connected network, and switches it live at any time. Go (module
    Startup. Sleep: the service went on by itself after three (one of over two
    hours, lid closed), but no app's traffic was measured.
 
+After the phases: 0.7.1 (2026-12-26) keeps rules working after apps update. Measured
+on the installed copy with both networks: a real Store app (winget) went online over
+WiFi by its rule, and the spec's four apps at once, both ways round, for 15 s each:
+Edge and a UDP voice app on one network, curl on the other, an app without a rule on
+the default. The adapters' counters agreed: the 10 and 25 MB came in over curl's
+network, 0.5 to 0.6 MB over the other.
+
 Do not start the UI until Phase 3 is proven to work.
 
 ## Working here
@@ -134,6 +141,9 @@ Do not start the UI until Phase 3 is proven to work.
   the firewall before it starts. Gone for a minute (`lostAfter`): `NotFound` in
   the status, and the app tells the user once (`Settings.Lost`). Adding it again
   under the same name takes the rule over (`Editor.add`).
+- Apps that show pages through WebView2 load them with `msedgewebview2.exe`, which
+  several apps share. Measured once: a rule for the app left its page on the default
+  network, a rule for WebView2 moved it. `includeChildren` stays forbidden.
 - One program, one rule: `AddApp` and `Normalize` refuse rules that overlap,
   because ProxiFyre uses the first entry that matches and the firewall would use
   both. In a ProxiFyre path, `*` and `?` stay inside one folder's name and nothing
