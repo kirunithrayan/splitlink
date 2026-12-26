@@ -37,7 +37,7 @@ export function appState(a: App, state: State): { text: string; mood: Mood } {
   if (a.protected) return { text: "Protected", mood: "calm" };
   if (s.paused) return { text: "Not routed", mood: "calm" };
   if (s.problem || s.held) return { text: "Waiting for the redirector", mood: "warn" };
-  if (a.notFound) return { text: "Not seen running yet", mood: "calm" };
+  if (a.notFound) return a.program.includes("\\") ? { text: "Program not found", mood: "warn" } : { text: "Not seen running yet", mood: "calm" };
   if (a.waiting) return { text: `Moves to ${a.routeName} once it connects`, mood: "warn" };
   const route = routeOf(a);
   if (route === "block") return { text: "Kept offline", mood: "calm" };

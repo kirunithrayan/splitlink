@@ -9,6 +9,7 @@ package desktop
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -54,6 +55,11 @@ type Hub struct {
 	OnState  func(State)
 	OnEvent  func(api.Event)
 	OnNotice func(Notice)
+	OnLost   func(programs []string)
+
+	// Lost are the programs the user was told are not where their rules say.
+	// Whoever is told of a change by OnLost keeps it for the next start.
+	Lost []string
 
 	// How often the service is asked: while someone looks, and otherwise.
 	// It is also asked whenever it reports an event.
@@ -76,7 +82,7 @@ type Hub struct {
 // NewHub returns a hub for the service.
 func NewHub(s Service) *Hub {
 	return &Hub{Service: s, Monitor: monitor.New(), Often: time.Second, Seldom: 15 * time.Second, Settle: 2500 * time.Millisecond,
-		OnState: func(State) {}, OnEvent: func(api.Event) {}, OnNotice: func(Notice) {},
+		OnState: func(State) {}, OnEvent: func(api.Event) {}, OnNotice: func(Notice) {}, OnLost: func([]string) {},
 		poke: make(chan struct{}, 1), state: State{Service: Stopped}, ctx: context.Background()}
 }
 
@@ -199,6 +205,17 @@ func (h *Hub) refresh(ctx context.Context) {
 	h.OnState(next)
 	if tell {
 		h.OnNotice(n)
+	}
+	if next.Status == nil {
+		return
+	}
+	n, tell, lost := lostNotice(next.Status, h.Lost)
+	if tell {
+		h.OnNotice(n)
+	}
+	if !slices.Equal(lost, h.Lost) {
+		h.Lost = lost
+		h.OnLost(lost)
 	}
 }
 

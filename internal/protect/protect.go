@@ -43,9 +43,9 @@ func Shipped() *List {
 	return l
 }
 
-// With returns the list with the user's changes: programs they protected,
-// and names they took off. Taking a name off does not switch off the
-// search for anti-cheat files, so a game that has one stays protected.
+// With returns the list with the user's changes: programs they protected, in
+// any version, and names they took off. Taking a name off does not switch off
+// the search for anti-cheat files, so a game that has one stays protected.
 func (l *List) With(add, remove []string) *List {
 	n := &List{AntiCheatFiles: l.AntiCheatFiles, AntiCheatProcesses: l.AntiCheatProcesses}
 	has := func(list []string, s string) bool {
@@ -57,8 +57,12 @@ func (l *List) With(add, remove []string) *List {
 		}
 	}
 	for _, p := range add {
-		if !has(n.Programs, p) {
-			n.Programs = append(n.Programs, p)
+		// A game stays protected when an update moves it: a rule for it may
+		// cover its new version, too.
+		for _, m := range []string{p, config.AnyVersion(p)} {
+			if !has(n.Programs, m) {
+				n.Programs = append(n.Programs, m)
+			}
 		}
 	}
 	return n

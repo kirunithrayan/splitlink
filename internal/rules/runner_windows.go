@@ -101,6 +101,9 @@ type Runner struct {
 	// closedFor is how long an app must be gone to count as closed, and not
 	// as restarting.
 	closedFor time.Duration
+	// lostAfter is how long a program's file must be gone to count as moved
+	// or removed, and not as being updated.
+	lostAfter time.Duration
 
 	names  atomic.Pointer[config.Config] // for NetworkName, which must not lock
 	seenAs atomic.Pointer[view]
@@ -114,6 +117,7 @@ type Runner struct {
 	protected map[string]string // app key -> why its rule is not used
 	waiting   map[string]bool   // saved route not in force: its network is down
 	missing   map[string]bool   // app key -> its program was not found yet
+	at        map[string]*place // app key -> where its program is, for rules with a full path
 	temp      map[string]*temporary
 	checked   map[string]bool // running programs already checked, by id and path
 	redir     Redirector
@@ -191,9 +195,18 @@ type temporary struct {
 	gone time.Time // since when it is not, or zero
 }
 
+// place is where a rule's program is.
+type place struct {
+	match string
+	files []string
+	seen  time.Time // when there was one last, or zero
+	lost  bool      // there is none, and an update is no reason any more
+}
+
 // view is what others may ask about, also while the redirector restarts.
 type view struct {
 	protected        map[string]string
+	at               map[string][]string
 	temporary        map[string]string // app key -> route
 	missing, waiting map[string]bool
 	mistake, unseen  string
@@ -204,7 +217,13 @@ func (r *Runner) show() {
 	for k, t := range r.temp {
 		temp[k] = t.to.String()
 	}
-	r.seenAs.Store(&view{maps.Clone(r.protected), temp, maps.Clone(r.missing), maps.Clone(r.waiting), r.mistake, r.ignored.name})
+	at, missing := map[string][]string{}, maps.Clone(r.missing)
+	for k, p := range r.at {
+		if at[k] = p.files; p.lost {
+			missing[k] = true
+		}
+	}
+	r.seenAs.Store(&view{maps.Clone(r.protected), at, temp, missing, maps.Clone(r.waiting), r.mistake, r.ignored.name})
 }
 
 type target struct {
@@ -221,7 +240,7 @@ func NewRunner(path string, eng *engine.Engine) *Runner {
 		Adapters: func() []netinfo.Adapter { a, _ := netinfo.List(); return a },
 		managed:  map[string]target{}, protected: map[string]string{},
 		waiting: map[string]bool{}, missing: map[string]bool{}, checked: map[string]bool{},
-		games: map[string]bool{}, temp: map[string]*temporary{}, closedFor: 5 * time.Second,
+		games: map[string]bool{}, temp: map[string]*temporary{}, closedFor: 5 * time.Second, lostAfter: time.Minute,
 		uses: func() uint32 { i, _, _ := netmgr.BestRoute(netmgr.CheckTargetV4.Addr()); return i },
 	}
 	eng.NetworkName = r.networkName
@@ -249,9 +268,12 @@ func (r *Runner) Config() *config.Config { return r.names.Load() }
 // Protected returns the apps whose rules are not used, and why.
 func (r *Runner) Protected() map[string]string { return maps.Clone(r.seenAs.Load().protected) }
 
-// Missing returns the apps that are not redirected yet because their
-// program was not found, so nobody could look for an anti-cheat near it.
+// Missing returns the apps whose program is not where the rule says, or was
+// not found yet. A copy somewhere else uses the default network.
 func (r *Runner) Missing() map[string]bool { return maps.Clone(r.seenAs.Load().missing) }
+
+// At returns the files each app's rule is for now.
+func (r *Runner) At() map[string][]string { return maps.Clone(r.seenAs.Load().at) }
 
 func (r *Runner) use(cfg *config.Config) {
 	r.cfg = cfg
@@ -718,10 +740,15 @@ func (r *Runner) check(ctx context.Context, programs bool) {
 		return
 	}
 	defer r.show()
+	fresh := false
 	if cfg := r.reread(); cfg != nil {
 		r.apply(ctx, cfg)
-	} else if programs && r.newPrograms() {
-		r.apply(ctx, r.cfg)
+	} else if programs {
+		changed := r.newPrograms()
+		more, unchecked := r.findPrograms()
+		if fresh = more; changed || unchecked {
+			r.apply(ctx, r.cfg)
+		}
 	}
 	if programs {
 		r.endTemporary()
@@ -729,7 +756,7 @@ func (r *Runner) check(ctx context.Context, programs bool) {
 	if programs && r.redir != nil {
 		r.warnGames()
 		r.gap.Lock()
-		if r.open || time.Since(r.guarded.when) > 10*time.Second {
+		if r.open || fresh || time.Since(r.guarded.when) > 10*time.Second {
 			r.lookAgain()
 		}
 		r.gap.Unlock()
@@ -799,23 +826,30 @@ func FileState(path string) string {
 func (r *Runner) sort(cfg *config.Config) (want map[string]target, found bool) {
 	list := ProtectedList(r.shipped, cfg)
 	want = map[string]target{}
-	protected, missing := map[string]string{}, map[string]bool{}
+	protected, missing, at := map[string]string{}, map[string]bool{}, map[string]*place{}
 	for _, k := range cfg.AppKeys() {
 		a := cfg.Apps[k]
 		v := list.Check(a.Match, a.FoundAt)
 		why := v.Reason
 		if why == "" {
 			want[k] = target{a.Match, a.Port, v.Programs}
-			if !filepath.IsAbs(a.Match) && !slices.Equal(a.FoundAt, v.Programs) {
-				a.FoundAt, found = v.Programs, true
-			}
 			if len(v.Programs) == 0 {
 				missing[k] = true
-				if !r.missing[k] && r.OpenRedirector != nil {
-					r.Logf("note: %s was not found yet (%s). It uses the default network until SplitLink sees it running and has looked for an anti-cheat in its folder", a.Name, a.Match)
+			}
+			switch {
+			case r.OpenRedirector == nil: // it does not matter where the program is
+			case filepath.IsAbs(a.Match):
+				if at[k] = r.at[k]; at[k] == nil || at[k].match != a.Match {
+					at[k] = &place{match: a.Match}
 				}
-			} else if r.missing[k] {
+				r.found(a, at[k], v.Found)
+			case missing[k] && !r.missing[k]:
+				r.Logf("note: %s was not found yet (%s). It uses the default network until SplitLink sees it running and has looked for an anti-cheat in its folder", a.Name, a.Match)
+			case !missing[k] && r.missing[k]:
 				r.Logf("%s was found: %s", a.Name, strings.Join(v.Programs, ", "))
+			}
+			if !filepath.IsAbs(a.Match) && !slices.Equal(a.FoundAt, v.Programs) {
+				a.FoundAt, found = v.Programs, true
 			}
 			continue
 		}
@@ -829,8 +863,49 @@ func (r *Runner) sort(cfg *config.Config) (want map[string]target, found bool) {
 			r.Logf("%s is no longer protected; its rule is used again", cfg.Apps[k].Name)
 		}
 	}
-	r.protected, r.missing = protected, missing
+	r.protected, r.missing, r.at = protected, missing, at
 	return want, found
+}
+
+// found notes where an app's program is now. An update can put it where its
+// rule does not reach. It uses the default network then, so the user must hear
+// of it.
+func (r *Runner) found(a *config.App, p *place, files []string) {
+	p.files = files
+	if len(files) > 0 {
+		if p.lost {
+			r.Logf("%s is where its rule says again, so the rule is used", a.Name)
+		}
+		p.seen, p.lost = time.Now(), false
+		return
+	}
+	if p.lost || time.Since(p.seen) < r.lostAfter {
+		return
+	}
+	if _, err := protect.OnDisk(p.match); err != nil {
+		return // nobody can tell, for example because its drive is not connected
+	}
+	p.lost = true
+	r.Logf("WARNING: %s is not where its rule says (%s), so the rule does nothing. If an update moved it, it uses the default network now: add it again. If you removed it, remove its rule", a.Name, p.match)
+}
+
+// findPrograms looks for the programs of rules with a full path, whether they
+// run or not, so that a new version is known before it starts. It reports
+// whether there are fresh ones, and whether the rules must be applied again:
+// a rule had no program before, or a new version has an anti-cheat.
+func (r *Runner) findPrograms() (fresh, again bool) {
+	list := ProtectedList(r.shipped, r.cfg)
+	for _, k := range keys(r.at) {
+		p := r.at[k]
+		files, _ := protect.OnDisk(p.match)
+		for _, f := range files {
+			if !contains(p.files, f) {
+				fresh, again = true, again || r.missing[k] || list.Program(f) != ""
+			}
+		}
+		r.found(r.cfg.Apps[k], p, files)
+	}
+	return fresh, again
 }
 
 // newPrograms looks at managed programs that were started since the last

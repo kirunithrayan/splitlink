@@ -4,6 +4,8 @@ package desktop
 
 import (
 	"fmt"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"splitlink/internal/api"
@@ -22,6 +24,34 @@ func appNotice(ev api.Event) (Notice, bool) {
 		return Notice{ev.App + " has not reconnected", "It has received nothing since you moved it. It may be idle. If it is stuck, restart it. Some networks also block some apps."}, true
 	}
 	return Notice{}, false
+}
+
+// lostNotice is about programs that are not where their rules say. told are
+// those the user has heard of. It returns them as they are from now on: each
+// is told once, until it was there again.
+func lostNotice(s *api.Status, told []string) (n Notice, tell bool, now []string) {
+	var fresh []string
+	for _, a := range s.Apps {
+		if !filepath.IsAbs(a.Program) {
+			continue // it is looked for wherever it runs
+		}
+		knows := slices.Contains(told, a.Program)
+		if a.NotFound || knows && a.Now == "" { // without routing nobody has looked
+			now = append(now, a.Program)
+		}
+		if a.NotFound && !knows {
+			fresh = append(fresh, a.Name)
+		}
+	}
+	switch len(fresh) {
+	case 0:
+		return n, false, now
+	case 1:
+		n = Notice{"SplitLink can't find " + fresh[0], "It is not where its rule says. If an update moved it, it uses the default network now: add it again. If you removed it, remove its rule."}
+	default:
+		n = Notice{fmt.Sprintf("SplitLink can't find %d apps", len(fresh)), names(fresh) + " are not where their rules say. If an update moved them, they use the default network now: add them again. If you removed them, remove their rules."}
+	}
+	return n, true, now
 }
 
 // networkNotice is about a network that dropped or returned, and what that

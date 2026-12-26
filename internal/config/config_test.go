@@ -127,6 +127,8 @@ func TestNormalizeHandEditedFile(t *testing.T) {
 	}
 	for what, body := range map[string]string{
 		"same program":   `{"apps":{"a":{"name":"a","match":"x.exe"},"b":{"name":"b","match":"X.EXE"}}}`,
+		"name and path":  `{"apps":{"a":{"name":"a","match":"C:\\X\\1\\x.exe"},"b":{"name":"b","match":"X.EXE"}}}`,
+		"one in another": `{"apps":{"a":{"name":"a","match":"C:\\X\\*\\x.exe"},"b":{"name":"b","match":"c:\\x\\beta\\x.exe"}}}`,
 		"same port":      `{"apps":{"a":{"name":"a","match":"x.exe","port":10801},"b":{"name":"b","match":"y.exe","port":10801}}}`,
 		"same name":      `{"apps":{"a":{"name":"a","match":"x.exe"},"b":{"name":"A","match":"y.exe"}}}`,
 		"empty app":      `{"apps":{"a":null}}`,

@@ -106,7 +106,7 @@ func Import(cfg *config.Config, shipped *protect.List, data []byte, o ImportOpti
 	}
 	rules, inFile := []rule{}, map[string]bool{}
 	for _, a := range f.Apps {
-		a.Name, a.Match = strings.TrimSpace(a.Name), strings.TrimSpace(a.Match)
+		a.Name, a.Match = strings.TrimSpace(a.Name), config.AnyVersion(strings.TrimSpace(a.Match))
 		key := config.AppKey(a.Name)
 		if key == "" {
 			errs = append(errs, errors.New("an app in the file has no name"))

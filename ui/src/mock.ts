@@ -20,6 +20,7 @@ let apps: App[] = scene === "empty" ? [] : [
   app("Firefox", "default", { temporary: wifi, tcp: 5 }),
   app("OneDrive", "block"),
   app("Rocket League", "default", { protected: "Easy Anti-Cheat is in its folder" }),
+  ...(scene === "lost" ? [app("Slack", wifi, { notFound: true, program: "C:\\Users\\me\\AppData\\Local\\slack\\app-*\\slack.exe" }), app("Tool", wifi, { notFound: true, program: "tool.exe" })] : []),
 ];
 let paused = scene === "off";
 let f: (s: State) => void = () => {};
@@ -31,7 +32,7 @@ const state = (): State => {
   if (["missing", "stopped", "silent"].includes(scene)) return { service: scene as State["service"], error: "the pipe is busy", live: {}, traffic: {} };
   return {
     service: "running",
-    status: { version: "0.7.0", pid: 1, since: "", paused, problem: scene === "problem" ? "the redirector did not start: its driver is missing" : undefined, unseen: scene === "unseen" ? "Office VPN" : undefined,
+    status: { version: "0.7.1", pid: 1, since: "", paused, problem: scene === "problem" ? "the redirector did not start: its driver is missing" : undefined, unseen: scene === "unseen" ? "Office VPN" : undefined,
       rulesFile: "", default: { chosen: "Phone", ipv4: "Phone" }, networks: nets,
       apps: apps.map((a) => ({ ...a, routeName: nets.find((n) => n.guid === a.route)?.name ?? a.route })) },
     live: Object.fromEntries(nets.filter((n) => n.connected).map((n, i) => [n.guid, { guid: n.guid, down: wobble([12e6, 48e6][i]), up: wobble(9e5), ping: wobble([61, 18][i]), loss: [7, 0][i], pings: 30 }])),
@@ -51,7 +52,7 @@ const answer = (q: Request): Response => {
     case "start": case "stop": paused = q.cmd === "stop"; return { status: state().status };
     case "onDrop": apps = apps.map((a) => (a.name === q.app ? { ...a, onDrop: q.onDrop! } : a)); return {};
     case "removeApp": apps = apps.filter((a) => a.name !== q.app); return {};
-    case "addApp": apps = [...apps, app(q.app!, q.route!, { program: q.program })]; return { app: apps.at(-1) };
+    case "addApp": apps = [...apps.filter((a) => a.name !== q.app), app(q.app!, q.route!, { program: q.program })]; return { app: apps.at(-1) };
     case "setDefault": nets.forEach((n) => (n.default = n.guid === q.network)); return { network: nets.find((n) => n.default) };
     case "nameNetwork": nets.forEach((n) => { if (n.guid === q.network) { n.nickname = q.nickname; n.name = q.nickname ?? n.adapter; } }); return {};
     case "protected": return { protection: { shipped: ["RocketLeague.exe", "FortniteClient-Win64-Shipping.exe", "VALORANT-Win64-Shipping.exe"], added: ["C:\\Games\\Mine\\mine.exe"], removed: ["VALORANT-Win64-Shipping.exe"], antiCheats: ["BattlEye", "Easy Anti-Cheat"], running: ["Easy Anti-Cheat", "RocketLeague.exe"] } };
@@ -70,7 +71,10 @@ const bridge: Bridge = {
   programs: async () => [
     { name: "Google Chrome", path: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" },
     { name: "Rocket League", path: "D:\\Games\\rocketleague\\Binaries\\Win64\\RocketLeague.exe", protected: "it is on the protected list" },
-    { name: "Discord", path: "C:\\Program Files\\Discord\\discord.exe" }, { name: "Visual Studio Code", path: "C:\\Program Files\\Microsoft VS Code\\Code.exe" }],
+    { name: "Discord", path: "C:\\Program Files\\Discord\\discord.exe", rule: scene === "empty" ? undefined : "Discord" },
+    { name: "Slack", path: "C:\\Users\\me\\AppData\\Local\\Programs\\slack\\app-4.50.1\\slack.exe", anyVersion: true },
+    { name: "WhatsApp", path: "C:\\Program Files\\WindowsApps\\WhatsApp_2.2550.1.0_x64__abc\\WhatsApp.exe", anyVersion: true, webView: true },
+    { name: "Microsoft Edge WebView2", path: "C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\140.0.1.2\\msedgewebview2.exe", anyVersion: true }, { name: "Visual Studio Code", path: "C:\\Program Files\\Microsoft VS Code\\Code.exe" }],
   icon: async () => "",
   browse: async () => ({ name: "My Tool", path: "D:\\Tools\\mytool.exe" }),
   exportRules: async () => "C:\\Users\\me\\Documents\\splitlink-rules.json",

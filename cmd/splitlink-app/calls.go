@@ -13,9 +13,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"splitlink/internal/api"
-	"splitlink/internal/appinfo"
 	"splitlink/internal/desktop"
-	"splitlink/internal/protect"
 	"splitlink/internal/service"
 )
 
@@ -33,7 +31,7 @@ func (u *UI) protection(ctx context.Context) *api.Protection {
 
 // Programs lists what runs now.
 func (u *UI) Programs(ctx context.Context) ([]desktop.Program, error) {
-	return desktop.Programs(u.protection(ctx))
+	return desktop.Programs(u.protection(ctx), u.hub.State().Status)
 }
 
 // Icon returns a program's icon as a data URL, or "".
@@ -49,11 +47,7 @@ func (u *UI) Browse(ctx context.Context) (*desktop.Program, error) {
 	if !strings.EqualFold(filepath.Ext(path), ".exe") {
 		return nil, errors.New("choose the program's .exe file")
 	}
-	list := protect.Shipped()
-	if p := u.protection(ctx); p != nil {
-		list = list.With(p.Added, p.Removed)
-	}
-	return &desktop.Program{Name: appinfo.Name(path), Path: path, Protected: list.Program(path)}, nil
+	return desktop.Chosen(path, u.protection(ctx), u.hub.State().Status), nil
 }
 
 // chosen: closing a file dialog is not an error.
@@ -140,9 +134,8 @@ func (u *UI) SetSettings(s Settings) (Settings, error) {
 		}
 	}
 	_, err := u.change(func(p *desktop.Settings) {
-		hint := p.TrayHint
+		s.TrayHint, s.Lost = p.TrayHint, p.Lost // the app's own notes
 		*p = s.Settings
-		p.TrayHint = hint
 	})
 	return u.Settings(), err
 }

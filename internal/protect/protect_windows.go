@@ -3,6 +3,8 @@
 package protect
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,9 +20,10 @@ import (
 
 // Process is one running program.
 type Process struct {
-	PID  uint32
-	Name string // file name
-	Path string // full path, "" if Windows does not allow reading it
+	PID    uint32
+	Parent uint32 // who started it; may have ended
+	Name   string // file name
+	Path   string // full path, "" if Windows does not allow reading it
 }
 
 // Processes lists the running programs whose file name keep accepts.
@@ -34,7 +37,7 @@ func Processes(keep func(name string) bool) ([]Process, error) {
 	e := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
 	for err = windows.Process32First(snap, &e); err == nil; err = windows.Process32Next(snap, &e) {
 		if name := windows.UTF16ToString(e.ExeFile[:]); keep(name) {
-			out = append(out, Process{PID: e.ProcessID, Name: name, Path: imagePath(e.ProcessID)})
+			out = append(out, Process{PID: e.ProcessID, Parent: e.ParentProcessID, Name: name, Path: imagePath(e.ProcessID)})
 		}
 	}
 	return out, nil
@@ -62,9 +65,12 @@ type Verdict struct {
 	// a full path, or the rule's own pattern. It is empty if the program
 	// was not found, because an anti-cheat next to it would be missed.
 	Programs []string
-	// Located is false if no copy of the program was found.
-	Located bool
+	// Found are the copies of the program, also protected ones.
+	Found []string
 }
+
+// Located is false if no copy of the program was found.
+func (v Verdict) Located() bool { return len(v.Found) > 0 }
 
 // Check looks for the programs a rule matches and for anti-cheats near
 // them. match is what the rule holds: a file name, a full path, or a path
@@ -73,19 +79,18 @@ type Verdict struct {
 // protected; a protected copy is left out.
 func (l *List) Check(match string, known []string) Verdict {
 	if r := l.Program(match); r != "" { // on the list as written
-		return Verdict{Reason: r, Located: true}
+		return Verdict{Reason: r}
 	}
 	var clean []string
 	reason := ""
-	paths := Locate(match, known)
-	for _, p := range paths {
+	v := Verdict{Found: Locate(match, known)}
+	for _, p := range v.Found {
 		if r := l.Program(p); r == "" {
 			clean = append(clean, p)
 		} else if reason == "" {
 			reason = r
 		}
 	}
-	v := Verdict{Located: len(paths) > 0}
 	switch {
 	case !filepath.IsAbs(match):
 		v.Programs = clean
@@ -94,7 +99,7 @@ func (l *List) Check(match string, known []string) Verdict {
 		}
 	case reason != "":
 		v.Reason = reason
-	case v.Located || !strings.ContainsAny(match, "*?"):
+	case v.Located() || !strings.ContainsAny(match, "*?"):
 		v.Programs = []string{match}
 	}
 	return v
@@ -104,7 +109,7 @@ func (l *List) Check(match string, known []string) Verdict {
 // managed.
 func (l *List) App(match string) (reason string, located bool) {
 	v := l.Check(match, nil)
-	return v.Reason, v.Located
+	return v.Reason, v.Located() || v.Reason != ""
 }
 
 // Locate returns the existing programs a rule matches, sorted: those on
@@ -123,8 +128,8 @@ func Locate(match string, known []string) []string {
 		}
 	}
 	if filepath.IsAbs(match) {
-		found, _ := filepath.Glob(match)
-		for _, p := range append(found, match) { // Glob misses names with [ ]
+		files, _ := OnDisk(match)
+		for _, p := range files {
 			try(p)
 		}
 	} else {
@@ -161,6 +166,48 @@ func Locate(match string, known []string) []string {
 	}
 	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i]) < strings.ToLower(out[j]) })
 	return out
+}
+
+// OnDisk lists the files at match, a full path that may hold wildcards. It
+// takes much less time than Locate, which also looks at what is running. An
+// error means that there may be more: a drive is not connected, or a folder may
+// not be read. Names are compared like Windows does; filepath.Glob would miss
+// App-2 for app-*.
+func OnDisk(match string) (files []string, err error) {
+	note := func(e error) {
+		if e != nil && !errors.Is(e, fs.ErrNotExist) {
+			err = e
+		}
+	}
+	root := filepath.VolumeName(match) + `\`
+	if _, err := os.Stat(root); err != nil {
+		return nil, err
+	}
+	at := []string{root}
+	for _, part := range strings.Split(strings.TrimPrefix(match, root), `\`) {
+		var next []string
+		for _, dir := range at {
+			if !strings.ContainsAny(part, "*?") {
+				next = append(next, filepath.Join(dir, part))
+				continue
+			}
+			entries, e := os.ReadDir(dir)
+			note(e)
+			for _, e := range entries {
+				if config.MatchName(part, e.Name()) {
+					next = append(next, filepath.Join(dir, e.Name()))
+				}
+			}
+		}
+		at = next
+	}
+	for _, p := range at {
+		st, e := os.Stat(p)
+		if note(e); e == nil && !st.IsDir() {
+			files = append(files, p)
+		}
+	}
+	return files, err
 }
 
 // Running names the anti-cheats and protected programs running now.

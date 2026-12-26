@@ -6,6 +6,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +16,7 @@ import (
 	"splitlink/internal/api"
 	"splitlink/internal/netinfo"
 	"splitlink/internal/pipe"
+	"splitlink/internal/protect"
 	"splitlink/internal/service"
 )
 
@@ -59,6 +62,36 @@ func TestNotices(t *testing.T) {
 	}
 	if _, ok := appNotice(api.Event{Kind: "switched", App: "Chat"}); ok {
 		t.Error("the user moved the app, so that is no news")
+	}
+}
+
+func TestLostNotice(t *testing.T) {
+	const chat, web = `C:\Chat\chat.exe`, `C:\Web\app-*\web.exe`
+	app := func(name, program, now string, gone bool) api.App {
+		return api.App{Name: name, Program: program, Now: now, NotFound: gone}
+	}
+	there, gone := app("Chat", chat, "WiFi", false), app("Chat", chat, "WiFi", true)
+	for _, c := range []struct {
+		name  string
+		apps  []api.App
+		told  []string
+		title string // "" is no notice
+		now   []string
+	}{
+		{"all there", []api.App{there}, nil, "", nil},
+		{"gone", []api.App{gone}, nil, "SplitLink can't find Chat", []string{chat}},
+		{"told before", []api.App{gone}, []string{chat}, "", []string{chat}},
+		{"back", []api.App{there}, []string{chat}, "", nil},
+		{"routing is off, so nobody knows", []api.App{app("Chat", chat, "", false)}, []string{chat}, "", []string{chat}},
+		{"its rule was removed", nil, []string{chat}, "", nil},
+		{"two at once", []api.App{gone, app("Web", web, "WiFi", true)}, nil, "SplitLink can't find 2 apps", []string{chat, web}},
+		{"one more", []api.App{gone, app("Web", web, "WiFi", true)}, []string{chat}, "SplitLink can't find Web", []string{chat, web}},
+		{"known by its name only", []api.App{app("Chat", "chat.exe", "WiFi", true)}, nil, "", nil},
+	} {
+		n, tell, now := lostNotice(&api.Status{Apps: c.apps}, c.told)
+		if tell != (c.title != "") || n.Title != c.title || !slices.Equal(now, c.now) {
+			t.Errorf("%s: %v %q, told %q; want %q, told %q", c.name, tell, n.Title, now, c.title, c.now)
+		}
 	}
 }
 
@@ -156,6 +189,17 @@ func TestHub(t *testing.T) {
 		t.Errorf("a refusal became %+v", r)
 	}
 
+	var kept [][]string
+	h.OnLost = func(p []string) { mu.Lock(); kept = append(kept, p); mu.Unlock() }
+	f.set(func() { f.status.Apps[0].Program, f.status.Apps[0].NotFound = `C:\Chat\chat.exe`, true })
+	eventually("the lost program", func() bool { return strings.HasSuffix(told(), "|SplitLink can't find Chat") })
+	time.Sleep(60 * time.Millisecond)
+	mu.Lock()
+	if n := strings.Count(strings.Join(notices, "|"), "can't find"); n != 1 || len(kept) != 1 || !slices.Equal(kept[0], []string{`C:\Chat\chat.exe`}) {
+		t.Errorf("told %d times, kept %q", n, kept)
+	}
+	mu.Unlock()
+
 	f.set(func() { f.err = pipe.ErrNotRunning })
 	eventually("stopped", func() bool { return h.State().Service == Stopped })
 	if r := h.Ask(ctx, api.Request{Cmd: api.CmdStop}); r.Error == nil || !strings.Contains(r.Error.Text, "not running") {
@@ -171,11 +215,11 @@ func TestSettings(t *testing.T) {
 	if s.Theme != "system" || !s.CloseToTray || !s.Notifications {
 		t.Errorf("without a file: %+v", s)
 	}
-	s.Theme, s.Notifications = "dark", false
+	s.Theme, s.Notifications, s.Lost = "dark", false, []string{`C:\Chat\chat.exe`}
 	if err := s.Save(path); err != nil {
 		t.Fatal(err)
 	}
-	if got := LoadSettings(path); got != s {
+	if got := LoadSettings(path); !reflect.DeepEqual(got, s) {
 		t.Errorf("read back %+v, want %+v", got, s)
 	}
 	if s.Theme = "pink"; s.Save(path) == nil {
@@ -188,7 +232,7 @@ func TestSettings(t *testing.T) {
 }
 
 func TestProgramsAndIcons(t *testing.T) {
-	list, err := Programs(nil)
+	list, err := Programs(nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,6 +243,25 @@ func TestProgramsAndIcons(t *testing.T) {
 		}
 	}
 	t.Logf("%d programs", len(list))
+
+	const chat, tool = `C:\Slt\Chat\app-1.0.2\Chat.exe`, `C:\Slt\Tool\tool.exe`
+	f := newFacts(&api.Protection{Added: []string{tool}}, &api.Status{Apps: []api.App{
+		{Name: "Talk", Program: `C:\Slt\Chat\app-*\chat.exe`}, {Name: "Web", Program: "slt-web.exe"}}}, []protect.Process{
+		{PID: 1, Name: "Chat.exe", Path: chat}, {PID: 2, Name: "tool.exe", Path: tool},
+		{PID: 3, Parent: 1, Name: "msedgewebview2.exe", Path: `C:\Slt\View\msedgewebview2.exe`}, {PID: 4, Parent: 3, Name: "msedgewebview2.exe", Path: `C:\Slt\View\msedgewebview2.exe`}})
+	for _, w := range []Program{
+		{Name: "Chat", Path: chat, Rule: "Talk", AnyVersion: true, WebView: true},
+		{Name: "tool", Path: tool, Protected: "tool.exe is on the protected list"},
+		{Name: "slt-web", Path: `D:\slt-web.exe`, Rule: "Web"},
+		{Name: "msedgewebview2", Path: `C:\Slt\View\msedgewebview2.exe`},
+	} {
+		if got := f.program(w.Path); got != w {
+			t.Errorf("%+v, want %+v", got, w)
+		}
+	}
+	if self, _ := os.Executable(); Chosen(self, nil, nil).Path != self {
+		t.Error("a chosen file has another path")
+	}
 	var ic Icons
 	notepad := filepath.Join(os.Getenv("SystemRoot"), "System32", "notepad.exe")
 	if u := ic.Get(notepad, nil); !strings.HasPrefix(u, "data:image/png;base64,") {
@@ -218,6 +281,7 @@ func TestTray(t *testing.T) {
 		Apps: []api.App{
 			{Name: "Chat", Route: guidA, RouteName: "Home"},
 			{Name: "Tmp", Route: "default", RouteName: "default network", Temporary: "block", TemporaryName: "blocked"},
+			{Name: "Gone", Program: `C:\Gone\gone.exe`, Route: "block", RouteName: "blocked", NotFound: true},
 			{Name: "Game", Route: guidB, Protected: "EAC"}}}}
 	var b strings.Builder
 	var show func(items []Item, in string)
@@ -243,6 +307,12 @@ Chat: Home
   Default network (Home)
   Block
 Tmp: blocked
+  Home
+  -Phone && car (not connected)
+  ---
+  Default network (Home)
+  *Block
+Gone: program not found
   Home
   -Phone && car (not connected)
   ---

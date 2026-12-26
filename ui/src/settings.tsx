@@ -36,7 +36,7 @@ export function Settings({ prefs, setPrefs, events }: { prefs: Prefs; setPrefs(p
           <Switch label="Start with Windows" on={prefs.startWithWindows} onChange={(startWithWindows) => save({ startWithWindows })} /></Setting>
         <Setting name="Keep in the tray when closed" about="Closing the window leaves the tray icon there.">
           <Switch label="Keep in the tray when closed" on={prefs.closeToTray} onChange={(closeToTray) => save({ closeToTray })} /></Setting>
-        <Setting name="Notifications" about="When a network drops or returns, a rule blocks an app, or an app does not reconnect.">
+        <Setting name="Notifications" about="When a network drops or returns, a rule blocks an app, an app does not reconnect, or a rule’s program is gone.">
           <Switch label="Notifications" on={prefs.notifications} onChange={(notifications) => save({ notifications })} /></Setting>
         <Setting name="Theme">
           <select aria-label="Theme" value={prefs.theme} onChange={(e) => save({ theme: e.target.value })}>

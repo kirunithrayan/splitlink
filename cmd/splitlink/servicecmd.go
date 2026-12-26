@@ -255,7 +255,7 @@ func whereNow(a api.App, s *api.Status) string {
 	case a.Protected != "":
 		return "default network (protected)"
 	case a.Now != "" && !s.Paused && a.NotFound:
-		return "default network (program not found yet)"
+		return "default network (program not found)"
 	case a.Now != "" && !s.Paused:
 		return a.Now
 	case s.Paused || !s.Held:

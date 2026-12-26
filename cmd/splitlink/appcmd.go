@@ -57,13 +57,16 @@ func cmdApp(args []string) int {
 		}
 		a := r.App
 		fmt.Printf("Added %s (%s) on port 127.0.0.1:%d, route %s.\n", a.Name, a.Program, a.Port, a.RouteName)
+		if !strings.EqualFold(a.Program, strings.TrimSpace(pos[1])) {
+			fmt.Println("Updates put it in a new folder, so its rule covers every version.")
+		}
 		fmt.Println("The port is the app's for good; switching its network later never changes it.")
 		fmt.Println(liveNote(), addNote())
 		switch {
-		case r.Missing && (!filepath.IsAbs(a.Program) || strings.ContainsAny(a.Program, "*?")):
+		case r.Missing && !filepath.IsAbs(a.Program):
 			fmt.Printf("%s was not found on disk or running. It uses the default network until SplitLink sees it running and has looked for an anti-cheat in its folder. Its full path works at once.\n", a.Program)
 		case r.Missing:
-			fmt.Printf("note: there is no such file now: %s\n", a.Program)
+			fmt.Printf("note: there is no such file now: %s. The rule is used once there is.\n", a.Program)
 		case !filepath.IsAbs(a.Program):
 			fmt.Printf("Found: %s. A copy somewhere else is added when SplitLink sees it running.\n", strings.Join(r.Found, ", "))
 		}

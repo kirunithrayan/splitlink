@@ -42,7 +42,7 @@ func Unprotect(shipped *protect.List, cfg *config.Config, entry string) (ours bo
 	case contains(cfg.Protected.Add, entry):
 		cfg.Protected.Add = without(cfg.Protected.Add, entry)
 		return false, nil
-	case contains(ProtectedList(shipped, cfg).Programs, entry):
+	case contains(shipped.With(nil, cfg.Protected.Remove).Programs, entry):
 		cfg.Protected.Remove = append(cfg.Protected.Remove, entry)
 		return true, nil
 	}

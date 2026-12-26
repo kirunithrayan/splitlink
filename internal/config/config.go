@@ -253,14 +253,23 @@ func (c *Config) AddApp(name, match string, free func(uint16) bool) (*App, error
 	if err := CheckApp(match); err != nil {
 		return nil, err
 	}
-	for _, a := range c.Apps {
-		if strings.EqualFold(a.Match, match) {
-			return nil, fmt.Errorf("%s is already managed as %q", match, a.Name)
-		}
+	if a := c.Clash(match, nil); a != nil {
+		return nil, fmt.Errorf("%s is already managed as %q, perhaps in another version", match, a.Name)
 	}
 	a := &App{Name: name, Match: match, Port: c.NextPort(free), Route: "default"}
 	c.Apps[key] = a
 	return a, nil
+}
+
+// Clash returns an app other than except that has a rule for the program that
+// match is for, or for one of them. It returns nil if there is none.
+func (c *Config) Clash(match string, except *App) *App {
+	for _, k := range c.AppKeys() {
+		if a := c.Apps[k]; a != except && overlap(a.Match, match) {
+			return a
+		}
+	}
+	return nil
 }
 
 // NextPort is the lowest port from FirstAppPort that no app has.
@@ -299,8 +308,9 @@ func (c *Config) Normalize(free func(uint16) bool) (changed bool, err error) {
 		networks[guid], changed = n, changed || guid != k
 	}
 	c.Networks = networks
-	apps, matches, ports := map[string]*App{}, map[string]string{}, map[uint16]string{}
-	for _, k := range c.AppKeys() {
+	apps, ports := map[string]*App{}, map[uint16]string{}
+	all := c.AppKeys()
+	for i, k := range all {
 		a := c.Apps[k]
 		if a == nil {
 			return false, fmt.Errorf("app %q is empty", k)
@@ -315,8 +325,10 @@ func (c *Config) Normalize(free func(uint16) bool) (changed bool, err error) {
 		if err := CheckApp(a.Match); err != nil {
 			return false, fmt.Errorf("%s: %w", a.Name, err)
 		}
-		if other, dup := matches[strings.ToLower(a.Match)]; dup {
-			return false, fmt.Errorf("%s and %s both match %s", other, a.Name, a.Match)
+		for _, o := range all[:i] {
+			if b := c.Apps[o]; overlap(a.Match, b.Match) {
+				return false, fmt.Errorf("%s and %s are for the same program (%s, %s), but a program can only have one rule", b.Name, a.Name, b.Match, a.Match)
+			}
 		}
 		if other, dup := ports[a.Port]; dup && a.Port != 0 {
 			return false, fmt.Errorf("%s and %s have the same port %d", other, a.Name, a.Port)
@@ -331,7 +343,7 @@ func (c *Config) Normalize(free func(uint16) bool) (changed bool, err error) {
 			a.FoundAt, changed = found, true
 		}
 		changed = changed || key != k
-		apps[key], matches[strings.ToLower(a.Match)], ports[a.Port] = a, a.Name, a.Name
+		apps[key], ports[a.Port] = a, a.Name
 	}
 	c.Apps = apps
 	for _, k := range c.AppKeys() {
@@ -368,12 +380,22 @@ func (c *Config) Clone() *Config {
 // if that is all that is known) is the one match describes. Like Windows,
 // it ignores case; a * stays within one folder name.
 func Matches(match, path string) bool {
-	m, p := strings.ToLower(match), strings.ToLower(path)
 	if !filepath.IsAbs(match) {
-		return m == filepath.Base(p)
+		return strings.EqualFold(match, filepath.Base(path))
 	}
-	ok, err := filepath.Match(m, p)
-	return m == p || err == nil && ok
+	return strings.EqualFold(match, path) || MatchName(match, path)
+}
+
+// overlap reports whether two matches are for the same program. One program can
+// only have one rule: the redirector would use the first it finds, and the
+// firewall both.
+func overlap(a, b string) bool { return Matches(a, b) || Matches(b, a) }
+
+// MatchName is Matches for one part of a path, or for a whole one with
+// wildcards. Only * and ? are special: a folder's name can have a [ in it.
+func MatchName(match, name string) bool {
+	ok, err := filepath.Match(strings.ReplaceAll(strings.ToLower(match), "[", "[[]"), strings.ToLower(name))
+	return err == nil && ok
 }
 
 // CheckMatch keeps a rule to one program: a file name, or a full path whose

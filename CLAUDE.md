@@ -84,7 +84,7 @@ Do not start the UI until Phase 3 is proven to work.
   (both programs, `uninstall.exe`, `licences.txt` and `SplitLink-Setup.exe`, with
   icon and version from `internal/brand`). It downloads no
   build program: esbuild and winres are Go libraries. `-preview 8931` serves the
-  window with made-up data (`?scene=empty|off|drop|problem|unseen|missing|stopped|silent`,
+  window with made-up data (`?scene=empty|off|drop|problem|unseen|missing|stopped|silent|lost`,
   `&theme=dark`). Data lives in `bin\data` (or `SPLITLINK_HOME`).
 - Unit tests: `go test -short ./...`. Live tests (internet, every connected
   network, a few MB of downloads): `go test ./...`.
@@ -124,8 +124,20 @@ Do not start the UI until Phase 3 is proven to work.
   copies that were found (`foundAt`); others join when seen running. Before
   this, a game added by name was proxied for 1.3 s until it was noticed. A
   path with `*` is passed on as it is: a new folder it matches is checked
-  within 2 s of its program running, so `CheckApp` refuses a bare `*` in
-  folders that hold many programs.
+  within 2 s, whether its program runs or not, so `CheckApp` refuses a bare `*`
+  in folders that hold many programs.
+- Updates: a rule is saved with `config.AnyVersion(path)`, which leaves the
+  version in folder names open (Store apps, `app-1.2.3`, `2.4.1`). Before this, a
+  rule for a full path did nothing after such an update and nobody was told.
+  `Runner.findPrograms` looks for the programs of these rules on the disk every
+  2 s (0.1 ms each), so a new version is checked for an anti-cheat and known to
+  the firewall before it starts. Gone for a minute (`lostAfter`): `NotFound` in
+  the status, and the app tells the user once (`Settings.Lost`). Adding it again
+  under the same name takes the rule over (`Editor.add`).
+- One program, one rule: `AddApp` and `Normalize` refuse rules that overlap,
+  because ProxiFyre uses the first entry that matches and the firewall would use
+  both. In a ProxiFyre path, `*` and `?` stay inside one folder's name and nothing
+  else is special, not even `[ ]`.
 - Compare paths without case: the PATH, the registry and running programs
   spell one path differently, and a "new" program restarts ProxiFyre.
 - Do not repeat `TestFiftySwitchesNoLeaks` dozens of times at once: it uses up
@@ -190,7 +202,7 @@ Do not start the UI until Phase 3 is proven to work.
   outbound sockets, same session towards the app). Closing them instead
   leaves ProxiFyre's dead session in place for seconds.
 - Redirect tests: `go test -tags admin -run
-  'TestAdminFirstAnswers|TestAdminRedirect|TestAdminRules|TestAdminService'
+  'TestAdminFirstAnswers|TestAdminRedirect|TestAdminRules|TestAdminUpdate|TestAdminService'
   ./cmd/splitlink/` (elevated, 45 to 100 s each, need both networks and no
   protected game running). `TestAdminService` runs the commands as a normal user and must see
   no answer over the wrong network.

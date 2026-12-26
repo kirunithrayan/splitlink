@@ -668,10 +668,11 @@ func (c *Core) status() *api.Status {
 	}
 	var protected, temporary map[string]string
 	var missing, waiting map[string]bool
+	var at map[string][]string
 	live := map[string]engine.Status{}
 	if run != nil {
 		protected, missing, waiting = run.Protected(), run.Missing(), run.Waiting()
-		temporary = run.Temporary()
+		temporary, at = run.Temporary(), run.At()
 		for _, st := range run.Engine.Apps() {
 			live[st.ID] = st
 		}
@@ -680,6 +681,9 @@ func (c *Core) status() *api.Status {
 	for _, k := range cfg.AppKeys() {
 		a := rules.AppInfo(cfg.Apps[k], cfg)
 		a.Protected, a.NotFound, a.Waiting = protected[k], missing[k], waiting[k]
+		if strings.ContainsAny(a.Program, "*?") {
+			a.FoundAt = at[k]
+		}
 		if a.Temporary = temporary[k]; a.Temporary != "" {
 			a.TemporaryName = rules.RouteName(a.Temporary, cfg)
 		}

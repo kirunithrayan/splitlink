@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -551,4 +552,42 @@ func TestTemporaryAndProtectedAndNetworkEvents(t *testing.T) {
 
 	b.must(api.Request{Cmd: api.CmdStop})
 	b.refused(api.CodeFailed, api.Request{Cmd: api.CmdSwitch, Apps: []string{"chat"}, Route: "B", Temporary: true})
+}
+
+// An update puts a program into another folder. The status says where each
+// rule's program is now, and which one is nowhere.
+func TestWhereProgramsAre(t *testing.T) {
+	t.Parallel()
+	b := newBed(t, `{"apps": {"chat": {"name": "Chat", "match": "EXE", "route": "A", "port": PORT},
+		"gone": {"name": "Gone", "match": "EXE.gone.exe", "route": "A"}}}`)
+	b.start()
+	version := func(v string) string {
+		exe := filepath.Join(filepath.Dir(filepath.Dir(b.exe)), "Talk_"+v+"_x64__abc123def4567", "sltest-talk.exe")
+		os.MkdirAll(filepath.Dir(exe), 0o755)
+		if err := os.WriteFile(exe, []byte("MZ"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return exe
+	}
+	app := func(name string) api.App {
+		for _, a := range b.status().Apps {
+			if a.Name == name {
+				return a
+			}
+		}
+		t.Fatalf("no app %s", name)
+		return api.App{}
+	}
+	first := version("1.0.0.0")
+	b.must(api.Request{Cmd: api.CmdAddApp, App: "Talk", Program: first, Route: "B"})
+	b.eventually("the new app is routed", func() bool { return app("Talk").Now == "B" })
+	if a := app("Talk"); !strings.HasSuffix(a.Program, `\Talk_*_x64__abc123def4567\sltest-talk.exe`) || !slices.Equal(a.FoundAt, []string{first}) || a.NotFound {
+		t.Errorf("before the update: %+v", a)
+	}
+	second := version("1.1.0.0")
+	b.eventually("the new version is known", func() bool { return slices.Equal(app("Talk").FoundAt, []string{first, second}) })
+	if a := app("Chat"); a.NotFound || a.FoundAt != nil {
+		t.Errorf("an app that is where its rule says: %+v", a)
+	}
+	b.eventually("the missing one is noticed", func() bool { return app("Gone").NotFound })
 }

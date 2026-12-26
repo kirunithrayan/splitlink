@@ -11,7 +11,7 @@ import (
 )
 
 // Version is SplitLink's version.
-const Version = "0.7.0"
+const Version = "0.7.1"
 
 // Mark says which icon to draw.
 type Mark int

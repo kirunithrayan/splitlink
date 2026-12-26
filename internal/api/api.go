@@ -313,7 +313,8 @@ type Network struct {
 type App struct {
 	Name    string `json:"name"`
 	Program string `json:"program"`
-	// FoundAt are the copies a program given by its file name alone covers.
+	// FoundAt are the files the rule covers now, if Program is only a file
+	// name or has wildcards.
 	FoundAt []string `json:"foundAt,omitempty"`
 	Port    uint16   `json:"port"`
 	// Route is what is saved: "default", "block" or a GUID; RouteName words
@@ -326,9 +327,9 @@ type App struct {
 	// saved one. TemporaryName words it.
 	Temporary     string `json:"temporary,omitempty"`
 	TemporaryName string `json:"temporaryName,omitempty"`
-	// Protected says why the rule is not used. NotFound: the program was
-	// not seen yet, so it is not redirected. Waiting: its saved network was
-	// not connected when it was to be moved there.
+	// Protected says why the rule is not used. NotFound: the program is not
+	// where the rule says, or was not seen yet. Waiting: its saved network
+	// was not connected when it was to be moved there.
 	Protected string `json:"protected,omitempty"`
 	NotFound  bool   `json:"notFound,omitempty"`
 	Waiting   bool   `json:"waiting,omitempty"`

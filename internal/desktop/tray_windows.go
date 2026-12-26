@@ -4,6 +4,7 @@ package desktop
 
 import (
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -72,6 +73,9 @@ func NewTray(st State) Tray {
 			return Item{Label: name, Checked: strings.EqualFold(route, route2), Do: api.Request{Cmd: api.CmdSwitch, Apps: []string{a.Name}, Route: route2}}
 		}
 		app := Item{Label: label(a.Name) + ": " + label(where)}
+		if a.NotFound && filepath.IsAbs(a.Program) {
+			app.Label = label(a.Name) + ": program not found"
+		}
 		for _, n := range nets {
 			it := to(label(n.Name), n.GUID)
 			if !n.Connected {

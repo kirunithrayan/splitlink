@@ -75,6 +75,14 @@ func TestExportImport(t *testing.T) {
 	if n, rep, err = Import(d, protect.Shipped(), b, o); err != nil || n.Apps["old"] != nil || len(rep.Removed) != 1 {
 		t.Errorf("replace: %+v %v", rep, err)
 	}
+
+	// A rule from before they covered every version of a program does now.
+	talk := `{"splitlinkRules": 1, "apps": [{"name": "Talk", "match": "C:\\Talk\\app-1.0.1\\slt-talk.exe", "network": "Phone", "onNetworkDown": "block"}]}`
+	if n, _, err = Import(d, protect.Shipped(), []byte(talk), ImportOptions{Adapters: there}); err != nil {
+		t.Error(err)
+	} else if m := n.Apps["talk"].Match; m != `C:\Talk\app-*\slt-talk.exe` {
+		t.Errorf("imported as %s", m)
+	}
 }
 
 func TestImportRefusesWhatItShould(t *testing.T) {

@@ -142,13 +142,21 @@ export interface State {
   traffic: Record<string, Traffic>;
 }
 
-export interface Program { name: string; path: string; protected?: string }
+export interface Program {
+  name: string;
+  path: string;
+  protected?: string;
+  rule?: string;
+  anyVersion?: boolean;
+  webView?: boolean;
+}
 
 export interface Settings {
   theme: string;
   closeToTray: boolean;
   notifications: boolean;
   trayHint: boolean;
+  lost?: string[];
   startWithWindows: boolean;
 }
 

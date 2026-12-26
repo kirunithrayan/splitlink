@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"splitlink/internal/api"
@@ -90,12 +91,9 @@ func (e Editor) Do(cfg *config.Config, q api.Request) (*api.Response, error) {
 		out.App = AppInfo(a, cfg)
 
 	case api.CmdAddApp:
-		if why, _ := ProtectedList(e.Shipped, cfg).App(strings.TrimSpace(q.Program)); why != "" {
-			return nil, protectedError(q.App, why)
-		}
-		a, err := cfg.AddApp(q.App, q.Program, e.Free)
+		a, err := e.add(cfg, strings.TrimSpace(q.App), strings.TrimSpace(q.Program))
 		if err != nil {
-			return nil, fail(api.CodeBadRequest, "%v", err)
+			return nil, err
 		}
 		if q.Route != "" {
 			r, err := ResolveRoute(q.Route, e.Adapters, cfg)
@@ -110,7 +108,7 @@ func (e Editor) Do(cfg *config.Config, q api.Request) (*api.Response, error) {
 			}
 		}
 		v := ProtectedList(e.Shipped, cfg).Check(a.Match, nil)
-		out.App, out.Missing = AppInfo(a, cfg), !v.Located
+		out.App, out.Missing = AppInfo(a, cfg), !v.Located()
 		if len(v.Programs) != 1 || v.Programs[0] != a.Match {
 			out.Found = v.Programs
 		}
@@ -192,6 +190,35 @@ func (e Editor) Do(cfg *config.Config, q api.Request) (*api.Response, error) {
 		return nil, fail(api.CodeBadRequest, "%s does not change the rules", q.Cmd)
 	}
 	return out, nil
+}
+
+// add gives a program a rule, which also covers its other versions. If there
+// is a rule of that name for another version, or for a program that is gone,
+// the new program takes its place and the rule keeps its port.
+func (e Editor) add(cfg *config.Config, name, program string) (*config.App, error) {
+	list, match := ProtectedList(e.Shipped, cfg), config.AnyVersion(program)
+	for _, m := range slices.Compact([]string{program, match}) { // an anti-cheat can come with another version
+		if why, _ := list.App(m); why != "" {
+			return nil, protectedError(name, why)
+		}
+	}
+	if a := cfg.Clash(program, nil); a != nil {
+		return nil, fail(api.CodeBadRequest, "%s is already managed as %q", program, a.Name)
+	}
+	if a, ok := cfg.App(name); ok && config.CheckApp(match) == nil {
+		if v := list.Check(a.Match, a.FoundAt); v.Reason == "" && (!v.Located() || config.Matches(match, a.Match)) {
+			if other := cfg.Clash(match, a); other != nil {
+				return nil, fail(api.CodeBadRequest, "%s is managed as %q, too, in another version. Remove one of them first", name, other.Name)
+			}
+			a.Match, a.FoundAt = match, nil
+			return a, nil
+		}
+	}
+	a, err := cfg.AddApp(name, match, e.Free)
+	if err != nil {
+		return nil, fail(api.CodeBadRequest, "%v", err)
+	}
+	return a, nil
 }
 
 // app finds an app whose rule may be changed.

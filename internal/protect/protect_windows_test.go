@@ -3,6 +3,8 @@
 package protect
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -121,7 +123,7 @@ func TestCheckFindsPrograms(t *testing.T) {
 	if v.Reason != "" || len(v.Programs) == 0 || !strings.EqualFold(filepath.Base(v.Programs[0]), "curl.exe") {
 		t.Errorf("curl.exe: %+v", v)
 	}
-	if v := l.Check("slt-nowhere.exe", nil); v.Reason != "" || v.Located || len(v.Programs) != 0 {
+	if v := l.Check("slt-nowhere.exe", nil); v.Reason != "" || v.Located() || len(v.Programs) != 0 {
 		t.Errorf("a program that is nowhere: %+v", v)
 	}
 	root := t.TempDir()
@@ -143,5 +145,52 @@ func TestCheckFindsPrograms(t *testing.T) {
 	}
 	if v := l.Check(filepath.Join(root, "None*", "both.exe"), nil); v.Reason != "" || len(v.Programs) != 0 {
 		t.Errorf("a pattern that finds nothing yet: %+v", v)
+	}
+}
+
+// A rule may cover every version of an app. If the user protected one
+// version, an update must not take the protection away.
+func TestProtectedInAnyVersion(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "Games")
+	was, now := touch(t, root, "Mine", "app-1.0.1", "Mine.exe"), touch(t, root, "Mine", "app-1.0.2", "Mine.exe")
+	l := Shipped().With([]string{was}, nil)
+	for _, p := range []string{was, now, filepath.Join(root, "Mine", "app-*", "Mine.exe")} {
+		if l.Program(p) == "" {
+			t.Errorf("%s is not protected", p)
+		}
+	}
+	if v := l.Check(filepath.Join(root, "Mine", "app-*", "Mine.exe"), nil); v.Reason == "" || len(v.Programs) != 0 {
+		t.Errorf("a rule for every version: %+v", v)
+	}
+	if r := l.Program(touch(t, root, "Mine", "tools-1.0.1", "Mine.exe")); r != "" {
+		t.Errorf("another program is protected: %q", r)
+	}
+}
+
+func TestOnDisk(t *testing.T) {
+	root := t.TempDir()
+	p := touch(t, root, "Chat [x]", "App-2.0.1", "chat.exe")
+	os.MkdirAll(filepath.Join(root, "Chat [x]", "app-3.0", "folder.exe"), 0o755)
+	for match, want := range map[string]bool{
+		p:                  true,
+		strings.ToUpper(p): true,
+		filepath.Join(root, "Chat [x]", "app-*", "Chat.exe"):   true, // Windows ignores case, so a rule does, too
+		filepath.Join(root, "*", "app-?.0.1", "Chat.exe"):      true,
+		filepath.Join(root, "Chat [x]", "app-*", "other.exe"):  false,
+		filepath.Join(root, "Chat [x]", "app-*", "folder.exe"): false,
+		filepath.Join(root, "Gone", "app-*", "Chat.exe"):       false,
+		filepath.Join(root, "Gone", "chat.exe"):                false,
+	} {
+		if got, err := OnDisk(match); err != nil || (len(got) == 1 && strings.EqualFold(got[0], p)) != want {
+			t.Errorf("%s: %q %v, want it to be found: %v", match, got, err, want)
+		}
+	}
+	for drive := 'D'; drive <= 'Z'; drive++ {
+		if _, err := os.Stat(string(drive) + `:\`); errors.Is(err, fs.ErrNotExist) {
+			if _, err := OnDisk(string(drive) + `:\Chat\chat.exe`); err == nil {
+				t.Error("a drive that is not connected counts as an app that is gone")
+			}
+			break
+		}
 	}
 }

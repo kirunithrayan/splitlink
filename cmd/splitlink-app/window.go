@@ -87,6 +87,8 @@ func (u *UI) open(onlyTray bool) {
 	}
 	u.hub.OnEvent = func(e api.Event) { u.app.Event.Emit("event", e) }
 	u.hub.OnNotice = u.notify
+	u.hub.Lost = u.prefs.Lost
+	u.hub.OnLost = func(programs []string) { u.change(func(s *desktop.Settings) { s.Lost = programs }) }
 	u.notes.OnNotificationResponse(func(notifications.NotificationResult) { u.show() })
 	u.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		// Not earlier: Wails (3.2.0) accepts a menu before the icon has its

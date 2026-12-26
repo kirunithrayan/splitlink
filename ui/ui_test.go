@@ -1,3 +1,5 @@
+//go:build windows
+
 package ui
 
 import (
@@ -8,6 +10,7 @@ import (
 	"testing"
 
 	"splitlink/internal/api"
+	"splitlink/internal/desktop"
 )
 
 // The window's TypeScript names every field by hand. A field renamed in Go
@@ -21,6 +24,7 @@ func TestTypesMatch(t *testing.T) {
 	for name, v := range map[string]any{
 		"Request": api.Request{}, "Response": api.Response{}, "Status": api.Status{}, "Default": api.Default{}, "Network": api.Network{},
 		"App": api.App{}, "Event": api.Event{}, "Move": api.Move{}, "Imported": api.Imported{}, "Protection": api.Protection{}, "ApiError": api.Error{},
+		"Program": desktop.Program{},
 	} {
 		block := regexp.MustCompile(`(?s)export interface ` + name + ` \{(.*?)\}\n`).FindStringSubmatch(src)
 		if block == nil {

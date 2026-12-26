@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -538,5 +539,109 @@ func TestTemporaryRouteEndsWithTheApp(t *testing.T) {
 	temporarily(engine.Via(guidA)) // the saved route
 	if len(f.Temporary()) != 0 {
 		t.Errorf("the saved route counts as temporary: %v", f.Temporary())
+	}
+}
+
+// put makes a file that looks like a program.
+func put(t *testing.T, parts ...string) string {
+	t.Helper()
+	p := filepath.Join(parts...)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("MZ"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// An update puts an app in a new folder. A rule that covers every version goes
+// on without a restart of the redirector.
+func TestRuleSurvivesAnUpdate(t *testing.T) {
+	top := filepath.Join(t.TempDir(), "Chat")
+	was := put(t, top, "app-1.0.1", "slt-upd.exe")
+	match := config.AnyVersion(was)
+	f := start(t, `{"apps": {"chat": {"name": "Chat", "match": `+strconv.Quote(match)+`, "route": "A"}}}`)
+	at := func(want ...string) {
+		t.Helper()
+		if got := f.At()["chat"]; !slices.Equal(got, want) || f.Missing()["chat"] {
+			t.Errorf("the rule covers %q (missing: %v), want %q", got, f.Missing()["chat"], want)
+		}
+	}
+	at(was)
+	now := put(t, top, "app-1.0.2", "slt-upd.exe")
+	f.look()
+	at(was, now)
+	os.RemoveAll(filepath.Dir(was))
+	f.look()
+	at(now)
+
+	// Between two versions there can be a moment without one.
+	os.RemoveAll(filepath.Dir(now))
+	f.look()
+	at()
+	now = put(t, top, "app-1.0.3", "slt-upd.exe")
+	f.look()
+	at(now)
+	f.want("updated three times", 1, "chat:A")
+	if f.logged("not where its rule says") || !strings.HasPrefix(f.redir.apps(t), match+"=") {
+		t.Errorf("redirected %q, log %q", f.redir.apps(t), f.log)
+	}
+
+	// A new version can bring an anti-cheat. It is left alone before it runs.
+	game := put(t, top, "app-2.0.0", "slt-upd.exe")
+	put(t, top, "app-2.0.0", "EasyAntiCheat", "setup.exe")
+	f.look()
+	f.want("a version with an anti-cheat", 2)
+	if f.redir.apps(t) != "" || f.Protected()["chat"] == "" {
+		t.Errorf("%s is redirected: %q", game, f.redir.apps(t))
+	}
+}
+
+// If an update moves a program out of its rule's reach, somebody must say so.
+func TestProgramThatIsGone(t *testing.T) {
+	top := t.TempDir()
+	exact, late := put(t, top, "Web", "slt-web.exe"), filepath.Join(top, "Late", "app-*", "slt-late.exe")
+	f := start(t, `{"apps": {
+		"web":  {"name": "Web",  "match": `+strconv.Quote(exact)+`, "route": "A"},
+		"gone": {"name": "Gone", "match": `+strconv.Quote(filepath.Join(top, "Gone", "slt-gone.exe"))+`, "route": "A"},
+		"late": {"name": "Late", "match": `+strconv.Quote(late)+`, "route": "B"}}}`)
+	missing := func(what string, want ...string) {
+		t.Helper()
+		if got := keys(f.Missing()); !slices.Equal(got, want) {
+			t.Errorf("%s: missing %q, want %q", what, got, want)
+		}
+	}
+	missing("at the start", "gone", "late")
+	if !f.logged("Gone is not where its rule says") || f.logged("Web is not where") || strings.Contains(f.redir.apps(t), "slt-late") {
+		t.Errorf("redirected %q, log %q", f.redir.apps(t), f.log)
+	}
+
+	// It is not reported while an update may be running.
+	os.RemoveAll(filepath.Dir(exact))
+	f.look()
+	missing("just gone", "gone", "late")
+	f.lostAfter = 0
+	f.look()
+	f.look()
+	missing("gone for long", "gone", "late", "web")
+	if n := strings.Count(strings.Join(f.log, "\n"), "Web is not where its rule says"); n != 1 {
+		t.Errorf("logged %d times: %q", n, f.log)
+	}
+	f.want("nothing to restart for", 1, "gone:A", "late:B", "web:A")
+	put(t, exact)
+	f.look()
+	missing("back", "gone", "late")
+	if !f.logged("Web is where its rule says again") {
+		t.Errorf("log %q", f.log)
+	}
+
+	// The first program of a rule is redirected before it runs.
+	put(t, top, "Late", "app-1.0", "slt-late.exe")
+	f.look()
+	missing("installed", "gone")
+	f.want("installed", 2, "gone:A", "late:B", "web:A")
+	if !strings.Contains(f.redir.apps(t), late+"=") {
+		t.Errorf("redirected %q", f.redir.apps(t))
 	}
 }

@@ -110,8 +110,8 @@ the window. If you choose Quit, it asks whether routing should stop too. If you 
 it, or if the app crashes, your apps stay where you put them.
 
 It sends a Windows notification when a network drops or comes back, when a rule
-blocks an app, and when an app doesn't reconnect after you moved it. You can turn
-those off.
+blocks an app, when an app doesn't reconnect after you moved it, and when it can't
+find an app any more. You can turn those off.
 
 While you're looking at the window, it pings 1.1.1.1 through each network to measure
 the ping and packet loss. It stops when you close or minimise it.
@@ -138,9 +138,12 @@ already on your PC and easy to test with:
 
 The name alone is enough if SplitLink can find the program. If it can't, the app
 stays on your default network until SplitLink sees it running and has checked
-its folder for an anti-cheat. The full path always works. Some apps, like
-Discord, change folder with every update, so put a `*` in the part that changes:
-`"C:\Users\*\AppData\Local\Discord\app-*\Discord.exe"`.
+its folder for an anti-cheat. The full path always works.
+
+Some apps get a new folder with every update, like Discord and everything from the
+Microsoft Store. If the folder's name has a version number in it, SplitLink makes
+the rule cover every version. If yours changes in another way, put a `*` in the
+part that changes, like `"C:\Tools\build-*\tool.exe"`.
 
 Now see which network it uses:
 
@@ -315,6 +318,11 @@ keeps those offline.
 **Only connections your app opens itself are moved.** If another computer connects
 to your app, as with torrents, the answers go back the way it came.
 
+**Some apps load their content through Microsoft Edge WebView2.** WhatsApp is one.
+WebView2 is a program of its own that several apps share, so a rule for the app
+doesn't move that part. Add `msedgewebview2.exe` too and it moves, for every app
+that uses it. If the app is running when you add it, the window tells you.
+
 **A rule for WiFi means any WiFi.** If your laptop joins another one, the apps you
 put on WiFi go along, even if it's your phone's hotspot.
 
@@ -358,6 +366,11 @@ setup again.
 
 **It only shows one network.** Connect the second one. If WiFi disappears when
 you plug your phone in, run setup again with the box ticked.
+
+**An app says "Program not found".** It isn't where its rule says, so the rule does
+nothing and the app uses your default network. If an update moved it, add it again
+under the same name and it keeps its settings. If you removed the app, remove it
+from SplitLink too.
 
 **An app has no internet.** Run `status`. It says if a network is down, if
 ProxiFyre isn't running or if there's a mistake in your rules file. `log` has

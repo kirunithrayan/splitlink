@@ -17,7 +17,7 @@ func TestWhereNow(t *testing.T) {
 		want string
 	}{
 		{"routed", api.App{Route: wifi, OnDrop: "block", Now: "WiFi"}, api.Status{}, "WiFi"},
-		{"not found yet", api.App{Route: wifi, OnDrop: "block", Now: "WiFi", NotFound: true}, api.Status{}, "default network (program not found yet)"},
+		{"not found", api.App{Route: wifi, OnDrop: "block", Now: "WiFi", NotFound: true}, api.Status{}, "default network (program not found)"},
 		{"protected", api.App{Route: "default", Protected: "anti-cheat"}, api.Status{Held: true}, "default network (protected)"},
 		{"stopped", api.App{Route: wifi, OnDrop: "block"}, api.Status{Paused: true}, "default network"},
 		{"no firewall to block with", api.App{Route: wifi, OnDrop: "block"}, api.Status{}, "default network"},

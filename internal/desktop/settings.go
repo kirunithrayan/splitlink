@@ -17,6 +17,8 @@ type Settings struct {
 	Notifications bool   `json:"notifications"` // Windows notifications
 	// TrayHint: the user was told once that the app is still in the tray.
 	TrayHint bool `json:"trayHint"`
+	// Lost are the programs the user was told are not where their rules say.
+	Lost []string `json:"lost,omitempty"`
 }
 
 // Themes a user can choose.

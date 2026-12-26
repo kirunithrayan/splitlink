@@ -585,7 +585,44 @@ func TestTakenPort(t *testing.T) {
 	}
 }
 
-func TestEditorRefusals(t *testing.T) {
+// An app that is kept offline is updated. The firewall must know its new
+// folder at once, before the new version starts.
+func TestOfflineAppStaysOfflineAfterAnUpdate(t *testing.T) {
+	f, g, _, exe, _ := guarded4(t)
+	top := filepath.Join(filepath.Dir(filepath.Dir(exe("never"))), "Upd")
+	put(t, top, "app-1.0.1", "slt-off.exe")
+	c, err := config.Load(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := c.AddApp("off", filepath.Join(top, "app-*", "slt-off.exe"), engine.PortFree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Route = "block"
+	if err := c.Save(f.path); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer f.Stop()
+	f.look()
+	if got := g.took(); !strings.HasSuffix(got, "never slt-off; strict but [1]") {
+		t.Fatalf("at the start, blocked %q", got)
+	}
+	put(t, top, "app-1.0.2", "slt-off.exe")
+	f.look()
+	if got := g.took(); got != "never slt-off slt-off; strict but [1]" {
+		t.Errorf("with a new version, blocked %q", got)
+	}
+	f.look()
+	if got := g.took(); got != "" {
+		t.Errorf("nothing new, blocked %q", got)
+	}
+}
+
+func TestEditor(t *testing.T) {
 	const a = "{AAAAAAAA-0000-0000-0000-000000000001}"
 	adapters := []netinfo.Adapter{{GUID: a, Alias: "A", Up: true, IPv4: netinfo.FamilyInfo{Enabled: true, Gateways: []netip.Addr{netip.MustParseAddr("192.0.2.1")}}}}
 	e := Editor{Shipped: protect.Shipped(), Adapters: adapters, Free: func(uint16) bool { return true }}
@@ -626,6 +663,64 @@ func TestEditorRefusals(t *testing.T) {
 			t.Fatalf("%s was refused but changed the file:\n%s", c.q.Cmd, now)
 		}
 	}
+
+	// A rule covers every version of its program, and takes the place of one
+	// for a single version. Its port stays.
+	top := t.TempDir()
+	one, two := put(t, top, "Chat", "app-1.0.1", "slt-chat.exe"), put(t, top, "Chat", "app-1.0.2", "slt-chat.exe")
+	every := filepath.Join(top, "Chat", "app-*", "slt-chat.exe")
+	var port uint16
+	if _, err := EditFile(path, adapters, func(cfg *config.Config) error {
+		old, err := cfg.AddApp("Chat", one, e.Free)
+		if err == nil {
+			port, old.Route, old.OnNetworkDown = old.Port, "block", "fallback"
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Two rules of which each is for one version can only be written by hand.
+	if _, err := EditFile(path, adapters, func(cfg *config.Config) error {
+		_, err := cfg.AddApp("Chat 2", two, e.Free)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, code := do(api.Request{Cmd: api.CmdAddApp, App: "Chat", Program: put(t, top, "Chat", "app-1.0.3", "slt-chat.exe")}); code != api.CodeBadRequest {
+		t.Errorf("a rule that would cover another app's program: %q", code)
+	}
+	if _, code := do(api.Request{Cmd: api.CmdRemoveApp, App: "Chat 2"}); code != "" {
+		t.Fatal(code)
+	}
+	for _, c := range []struct {
+		what, name, program, route, code, match, drop string
+	}{
+		{"another version under another name", "Chat 2", two, "A", api.CodeBadRequest, "", ""},
+		{"another program under a name that is used", "Chat", put(t, top, "Other", "slt-other.exe"), "A", api.CodeBadRequest, "", ""},
+		{"another version", "chat", two, "A", "", every, "fallback"},
+		{"it is covered now", "Chat 2", one, "A", api.CodeBadRequest, "", ""},
+		{"it is covered now, and has that name", "Chat", two, "A", api.CodeBadRequest, "", ""},
+		{"a new app", "Web", put(t, top, "Web", "2.4.1", "slt-web.exe"), "A", "", filepath.Join(top, "Web", "*", "slt-web.exe"), "block"},
+	} {
+		r, code := do(api.Request{Cmd: api.CmdAddApp, App: c.name, Program: c.program, Route: c.route})
+		if code != c.code {
+			t.Errorf("%s: %q, want %q", c.what, code, c.code)
+		} else if code == "" && (r.App.Program != c.match || r.App.RouteName != "A" || r.App.OnDrop != c.drop || r.Missing || (c.name == "chat") != (r.App.Port == port)) {
+			t.Errorf("%s: %+v", c.what, r.App)
+		}
+	}
+	// A program that is gone gives its rule to the one that is added.
+	os.RemoveAll(filepath.Join(top, "Chat"))
+	if r, code := do(api.Request{Cmd: api.CmdAddApp, App: "Chat", Program: filepath.Join(top, "Other", "slt-other.exe")}); code != "" || r.App.Port != port || r.App.Program != filepath.Join(top, "Other", "slt-other.exe") || r.App.OnDrop != "fallback" {
+		t.Errorf("moved: %+v %s", r, code)
+	}
+	// One version with an anti-cheat protects the others.
+	put(t, top, "Game", "2.0.0", "EasyAntiCheat", "setup.exe")
+	put(t, top, "Game", "2.0.0", "slt-game.exe")
+	if _, code := do(api.Request{Cmd: api.CmdAddApp, App: "Game", Program: put(t, top, "Game", "1.0.0", "slt-game.exe")}); code != api.CodeProtected {
+		t.Errorf("a game whose next version has an anti-cheat: %q", code)
+	}
+
 	// A protected app keeps its rule, but nobody can change it.
 	if r, code := do(api.Request{Cmd: api.CmdProtect, Program: filepath.Base(os.Args[0])}); code != "" || len(r.Affected) != 1 {
 		t.Fatalf("protect: %+v %s", r, code)
